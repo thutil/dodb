@@ -5,7 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.11] - Unreleased
+
+### Changed
+
+- **Signed and Notarized Builds from a Local Mac**:
+  - `scripts/build-macos.sh` now signs the `.dmg` as well as the `.app` when `APPLE_SIGNING_IDENTITY` is set, so `spctl -t install` accepts it.
+  - Notarization can use a `notarytool` keychain profile (`APPLE_KEYCHAIN_PROFILE`), so no password is in the environment or shell history. `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` still work for CI.
+  - After stapling, the build runs `spctl -a -t install` on the DMG. See `docs/SIGNING.md`.
+
 ## [0.4.9] - 2026-11-11
+
+### Added
+
+- **Schemas and Views in the Sidebar**:
+  - Tables are grouped into collapsible schemas.
+  - Views and materialized views (Postgres), and views on MySQL/MariaDB, SQL Server and SQLite, are listed under each schema in their own collapsible sections. Views never join a multi-selection, so batch truncate/drop cannot reach them.
+  - Views open in a read-only grid. Their menu offers Open Definition in SQL, Drop View / Drop Materialized View, and Refresh / Refresh Concurrently for materialized views.
+  - SQL autocomplete suggests views, tagged `[View]`, with their columns.
+- **Thai Locale** updates.
 
 ### Changed
 

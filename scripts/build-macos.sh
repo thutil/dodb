@@ -9,8 +9,14 @@
 # release.yml already exports, so an unsigned local build works and CI signs
 # without a second code path.
 #
-#   APPLE_SIGNING_IDENTITY   codesign identity; unset means ad-hoc
+#   APPLE_SIGNING_IDENTITY   codesign identity for the .app and the .dmg;
+#                            unset means ad-hoc (and the .dmg is left unsigned)
+#   APPLE_KEYCHAIN_PROFILE   notarytool keychain profile (from
+#                            `xcrun notarytool store-credentials`); set means
+#                            notarize with it. The local-machine path: no
+#                            password in the environment or shell history.
 #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   all three set means notarize
+#                            with an app-specific password (what CI uses)
 #
 # Usage: scripts/build-macos.sh [version]
 set -euo pipefail
@@ -109,13 +115,31 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "dodb" -srcfolder "$STAGE" -ov -format UDZO -fs HFS+ "$DMG" >/dev/null
 rm -rf "$STAGE"
 
-if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+# The .app inside is already signed, but an unsigned DMG fails
+# `spctl -t install` ("no usable signature"). Signed before notarizing so the
+# ticket stapled afterwards covers the signed image.
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    echo "==> codesign dmg"
+    codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG"
+    codesign --verify --verbose=2 "$DMG" 2>&1 | tail -1
+fi
+
+NOTARIZE_AUTH=()
+if [ -n "${APPLE_KEYCHAIN_PROFILE:-}" ]; then
+    NOTARIZE_AUTH=(--keychain-profile "$APPLE_KEYCHAIN_PROFILE")
+elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+    NOTARIZE_AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+fi
+
+if [ ${#NOTARIZE_AUTH[@]} -gt 0 ]; then
     echo "==> notarize"
-    xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" \
-        --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+    xcrun notarytool submit "$DMG" "${NOTARIZE_AUTH[@]}" --wait
+    # Fails (and stops the build) if Apple did not accept the submission, so a
+    # rejected build never looks like a finished one.
     xcrun stapler staple "$DMG"
+    spctl -a -vv -t install "$DMG" 2>&1 | sed 's/^/    /'
 else
-    echo "    notarization skipped (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID not all set)"
+    echo "    notarization skipped (set APPLE_KEYCHAIN_PROFILE, or all of APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID)"
 fi
 
 echo

@@ -1,6 +1,6 @@
 cask "dodb" do
-  version "0.4.4"
-  sha256 "88d3a9298247e9e9f9cc4d835523698b157fe7c1f57587873b4910d5cc7622f3"
+  version "0.4.9"
+  sha256 "e583e1576c3883ad77baab358bb4386a4608a0d33ccb0f87087c163fadc315e3"
 
   url "https://github.com/thutil/dodb/releases/download/v#{version}/dodb_#{version}_universal.dmg"
   name "dodb"

@@ -1,6 +1,6 @@
 {
   "name": "dodb",
-  "version": "0.4.4",
+  "version": "0.4.11",
   "productName": "dodb",
   "description": "dodb - Modern Multi-Platform Database Manager for Postgres, MySQL, MariaDB & SQLite",
   "author": {
