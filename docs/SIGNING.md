@@ -90,6 +90,38 @@ developer"), the same as an ad-hoc build, so `brew install --cask` users keep cl
 quarantine flag by hand. Keep the certificate and its `.p12` backed up — signing a later release
 with a different certificate makes the app a different identity again.
 
+## Signing and notarizing a release on your own Mac
+
+With the *Developer ID Application* certificate in your login keychain
+(`security find-identity -v -p codesigning` lists it), `make build` can sign and notarize
+without CI.
+
+1. **Store notary credentials once.** An App Store Connect API key (App Store Connect → Users
+   and Access → Integrations → Team Keys, access *Developer*) avoids Apple ID / app-specific
+   password trouble entirely:
+
+   ```sh
+   xcrun notarytool store-credentials dodb-notary \
+     --key ~/path/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --issuer <issuer-id>
+   ```
+
+   The Apple ID form works too (`--apple-id … --team-id …`); notarytool prompts for the
+   app-specific password itself, so it never lands in shell history.
+
+2. **Build:**
+
+   ```sh
+   APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+   APPLE_KEYCHAIN_PROFILE=dodb-notary make build
+   ```
+
+   The script signs the `.app`, builds and signs the `.dmg`, submits it, staples the ticket and
+   runs `spctl -t install` on the result. A first submission for a new team can sit at
+   *In Progress* for an hour; later ones take minutes.
+
+`APPLE_KEYCHAIN_PROFILE` takes precedence over `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`
+when both are set.
+
 ## Local development
 
 Nothing here is needed for day-to-day work: unsigned dev builds keep the master key in a file,
