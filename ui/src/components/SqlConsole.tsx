@@ -263,6 +263,7 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
   const [resultViewMode, setResultViewMode] = useState<"table" | "json" | "gis">("table");
   const [resultJsonFormat, setResultJsonFormat] = useState<"pretty" | "compact">("pretty");
   const [copiedJson, setCopiedJson] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
   const [jsonWrap, setJsonWrap] = useState(true);
 
   // Row Editing & Pending Transactions State
@@ -1033,6 +1034,12 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
     navigator.clipboard.writeText(text);
     setCopiedJson(true);
     setTimeout(() => setCopiedJson(false), 2000);
+  };
+
+  const handleCopyError = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedError(true);
+    setTimeout(() => setCopiedError(false), 2000);
   };
 
   const handleDownloadResultJson = (rowsData: any[]) => {
@@ -2533,7 +2540,20 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
           </div>
         )}
 
-        {result?.error && <div className="error-display font-mono">{result.error}</div>}
+        {result?.error && (
+          <div className="error-display font-mono">
+            <span className="error-display-text">{result.error}</span>
+            <button
+              type="button"
+              className="status-action-btn"
+              onClick={() => handleCopyError(result.error!)}
+              title="Copy error message"
+            >
+              {copiedError ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copiedError ? "Copied!" : "Copy"}</span>
+            </button>
+          </div>
+        )}
 
         {result?.rows && (
           <div className="results-table-scroll">
@@ -4238,11 +4258,26 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
         }
 
         .error-display {
+          display: flex;
+          align-items: flex-start;
+          gap: 12px;
           padding: 12px 14px;
           color: #f87171;
           background: rgba(239, 68, 68, 0.06);
           font-size: 11px;
           overflow: auto;
+        }
+
+        .error-display-text {
+          flex: 1;
+          min-width: 0;
+          overflow-wrap: anywhere;
+          user-select: text;
+          cursor: text;
+        }
+
+        .error-display .status-action-btn {
+          flex-shrink: 0;
         }
 
         .results-table-scroll {
