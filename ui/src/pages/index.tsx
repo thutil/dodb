@@ -1870,6 +1870,10 @@ export default function Home() {
           // With nothing connected the app has nothing to show, so the dialog
           // stays put until there is a live connection.
           dismissible={!!activeProfile}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          language={language}
+          onChangeLanguage={handleLanguageChange}
           onClose={() => {
             if (activeProfile) setIsConnModalOpen(false);
           }}
@@ -2160,9 +2164,11 @@ export default function Home() {
           </div>
         )}
 
-        {/* New release; waits for the toasts above, which share its corner */}
+        {/* New release; waits for the toasts above, which share its corner, and for the
+            connection dialog, whose buttons it would cover on a small window */}
         {showUpdateToast &&
           newRelease &&
+          !isConnModalOpen &&
           !importToast &&
           !appToast &&
           !(showDumpToast && dumpProgress.status === "completed") && (

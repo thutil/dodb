@@ -19,11 +19,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Explain** in the SQL console shows the plan as a tree with each step's estimated rows and cost, and marks full table scans and the costliest step. The query is only planned, not run. Available for PostgreSQL, MySQL, MariaDB and SQLite.
   - **Explain Analyze** (PostgreSQL) runs a `SELECT` in a read-only transaction with a 60-second limit and shows actual rows and the time spent in each step. It also marks wrong row estimates and data spilled to disk.
 
+### Changed
+
+- **Easier Connection Dialog**:
+  - The dialog is available in Thai, with larger text and controls, a show-password button, and one menu per group in place of five small icons.
+  - Pressing Enter in a field connects. A missing host or database file is pointed out instead of the button doing nothing, and results appear next to the buttons.
+  - Switching database engine updates only the default values and keeps what you typed.
+
 ### Fixed
 
+- **Connection Dialog**:
+  - The theme and language can be changed from the dialog, which covers the header buttons until a connection is made.
+  - The first connection on a new install is saved and opened in one step instead of failing with "has not been saved yet".
 - **Update Check in About**:
   - It now compares version numbers with the latest published release. It used to take the first Git tag, so 0.4.11 was told to "update" to the mistyped tag `v4.0.8`.
   - The release link opens in the default browser from the desktop app.
+
+### Security
+
+- Upgraded transitive `semver` to 6.3.2 and 7.8.6 (GHSA-rfgr-cjwv-66j6).
 
 ## [0.4.11] - Unreleased
 

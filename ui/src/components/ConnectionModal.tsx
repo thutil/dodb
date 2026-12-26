@@ -22,13 +22,31 @@ import {
   Copy,
   Check,
   Lock,
+  Sun,
+  Moon,
+  Eye,
+  EyeOff,
+  MoreHorizontal,
 } from "lucide-react";
 import { ConnectionProfile, DBType } from "../types";
 import { apiClient } from "../utils/apiClient";
+import { Language, t } from "../utils/i18n";
+
+const ENGINE_DEFAULTS: Record<DBType, { name: string; port: string; user: string; database: string }> = {
+  postgres: { name: "Local Postgres", port: "5432", user: "postgres", database: "postgres" },
+  mariadb: { name: "Local MariaDB", port: "3306", user: "root", database: "mysql" },
+  mssql: { name: "Local MSSQL", port: "1433", user: "sa", database: "master" },
+  sqlite: { name: "Local SQLite", port: "", user: "", database: "" },
+};
 
 interface ConnectionModalProps {
   isOpen: boolean;
   dismissible?: boolean;
+  // This dialog covers the header, so it carries its own theme and language switches.
+  theme: "dark" | "light";
+  onToggleTheme: () => void;
+  language: Language;
+  onChangeLanguage: (language: Language) => void;
   onClose: () => void;
   profiles: ConnectionProfile[];
   activeProfile?: ConnectionProfile | null;
@@ -50,6 +68,10 @@ interface ConnectionModalProps {
 export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   isOpen,
   dismissible = true,
+  theme,
+  onToggleTheme,
+  language,
+  onChangeLanguage,
   onClose,
   profiles,
   activeProfile,
@@ -64,6 +86,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   onDisconnect,
   onTestConnection,
 }) => {
+  const tr = (key: Parameters<typeof t>[0], params?: Record<string, string>) => t(key, language, params);
   const [selectedId, setSelectedId] = useState<string | null>(activeProfile?.id || (profiles[0]?.id ?? null));
   const [form, setForm] = useState<Partial<ConnectionProfile>>({
     name: "Local Postgres",
@@ -78,6 +101,12 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     keepAlive: false,
     savePassword: true,
   });
+  // Nothing selected means nothing saved yet, which is the same as a new profile.
+  const isNew = !selectedId || selectedId === "__NEW__";
+  const engine = ENGINE_DEFAULTS[form.type ?? "postgres"];
+  const [showPassword, setShowPassword] = useState(false);
+  const hostInputRef = React.useRef<HTMLInputElement>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [portText, setPortText] = useState<string>("5432");
   const [testResult, setTestResult] = useState<{ success: boolean; text: string } | null>(null);
   const [copiedErrorText, setCopiedErrorText] = useState(false);
@@ -179,6 +208,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  // Profiles load after the dialog is already up at launch; pick the first one then.
+  useEffect(() => {
+    if (isOpen && selectedId === null && profiles.length > 0) {
+      setSelectedId(profiles[0].id);
+    }
+  }, [isOpen, selectedId, profiles]);
+
   useEffect(() => {
     if (selectedId && selectedId !== "__NEW__") {
       const p = profiles.find((item) => item.id === selectedId);
@@ -188,7 +224,8 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           keepAlive: p.keepAlive === true,
           savePassword: p.savePassword !== false,
         });
-        setPortText(p.port ? String(p.port) : (p.type === "postgres" ? "5432" : "3306"));
+        setPortText(p.port ? String(p.port) : ENGINE_DEFAULTS[p.type].port);
+        setShowPassword(false);
         const defaults = ["Default", "Production", "Staging", "Development", "Local"];
         const existing = profiles.map((pr) => pr.group).filter(Boolean);
         const allGroups = new Set([...defaults, ...existing]);
@@ -229,7 +266,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const passwordHint = unlockError
     ? unlockError
     : unlockRequest
-      ? "Password required - kept in memory until dodb closes, never written to disk."
+      ? tr("connPasswordNeeded")
       : null;
 
   const autoUnlockAskedRef = React.useRef<string | null>(null);
@@ -243,51 +280,39 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     requestUnlock(target, "direct");
   }, [isOpen, autoUnlockProfileId, profiles]);
 
+  /// Moves untouched defaults to the new engine's and keeps anything the user typed.
   const handleTypeChange = (type: DBType) => {
-    if (type === "sqlite") {
-      setForm((prev) => ({
-        ...prev,
-        type,
-        name: prev.name && prev.name !== "Local Postgres" && prev.name !== "Local MariaDB" && prev.name !== "Local MSSQL" ? prev.name : "Local SQLite",
-        filePath: prev.filePath || "./data/database.sqlite",
-        database: prev.filePath || "./data/database.sqlite",
-      }));
-    } else if (type === "mssql") {
-      const defaultPort = 1433;
-      setPortText(String(defaultPort));
-      setForm((prev) => ({
-        ...prev,
-        type,
-        port: defaultPort,
-        name: prev.name && prev.name !== "Local Postgres" && prev.name !== "Local MariaDB" && prev.name !== "Local SQLite" ? prev.name : "Local MSSQL",
-        user: "sa",
-        database: "master",
-      }));
-    } else {
-      const defaultPort = type === "postgres" ? 5432 : 3306;
-      setPortText(String(defaultPort));
-      setForm((prev) => ({
-        ...prev,
-        type,
-        port: defaultPort,
-        user: type === "postgres" ? "postgres" : "root",
-        database: type === "postgres" ? "postgres" : "mysql",
-      }));
-    }
+    const next = ENGINE_DEFAULTS[type];
+    const swap = (value: string | undefined, from: string, to: string) =>
+      !value || value === from ? to : value;
+    setTestResult(null);
+    setPortText((prev) => swap(prev, engine.port, next.port));
+    setForm((prev) => ({
+      ...prev,
+      type,
+      name: swap(prev.name, engine.name, next.name),
+      user: swap(prev.user, engine.user, next.user),
+      database: type === "sqlite"
+        ? prev.filePath || ""
+        : prev.type === "sqlite"
+          ? next.database
+          : swap(prev.database, engine.database, next.database),
+    }));
   };
 
   const getCleanForm = (): Partial<ConnectionProfile> => {
-    const fallbackPort = form.type === "postgres" ? 5432 : form.type === "mssql" ? 1433 : 3306;
+    const fallbackPort = Number(engine.port) || 3306;
     const finalPort = portText ? parseInt(portText, 10) : fallbackPort;
     const data: Partial<ConnectionProfile> = {
       ...form,
+      name: form.name?.trim() || (form.type === "sqlite" ? form.filePath : form.host) || engine.name,
       port: isNaN(finalPort) ? fallbackPort : finalPort,
       group: form.group ? form.group.trim() : "Default",
       keepAlive: form.keepAlive === true,
       // SQLite has no password to withhold, so the switch never applies to it.
       savePassword: form.type === "sqlite" ? true : form.savePassword !== false,
     };
-    if (selectedId === "__NEW__") {
+    if (isNew) {
       delete data.id;
     }
     return data;
@@ -308,20 +333,35 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     }
   };
 
+  /// Says what is missing and moves focus there, instead of a button that does nothing.
+  const checkRequired = (data: Partial<ConnectionProfile>): boolean => {
+    if (data.type === "sqlite") {
+      if (data.filePath || data.database) return true;
+      setTestResult({ success: false, text: tr("connNeedFile") });
+      fileInputRef.current?.focus();
+      return false;
+    }
+    if (data.host?.trim()) return true;
+    setTestResult({ success: false, text: tr("connNeedHost") });
+    hostInputRef.current?.focus();
+    return false;
+  };
+
   const handleTest = async () => {
+    if (!checkRequired(getCleanForm())) return;
     setTesting(true);
     setTestResult(null);
     try {
       const cleanData = getCleanForm();
       const res = await onTestConnection(cleanData);
       if (res.success) {
-        setTestResult({ success: true, text: "Connection test successful" });
+        setTestResult({ success: true, text: tr("connTestOk") });
       } else {
-        setTestResult({ success: false, text: `Connection test failed: ${res.error || "Unknown error"}` });
+        setTestResult({ success: false, text: tr("connFailed", { error: res.error || tr("connUnreachable") }) });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setTestResult({ success: false, text: `Error: ${msg}` });
+      setTestResult({ success: false, text: tr("connFailed", { error: msg }) });
     } finally {
       setTesting(false);
     }
@@ -335,10 +375,10 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       if (saved && saved.id) {
         setSelectedId(saved.id);
       }
-      setTestResult({ success: true, text: "Profile saved successfully" });
+      setTestResult({ success: true, text: tr("connSaved") });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setTestResult({ success: false, text: `Save failed: ${msg}` });
+      setTestResult({ success: false, text: tr("connSaveFailed", { error: msg }) });
     } finally {
       setSaving(false);
     }
@@ -351,7 +391,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   // is about to connect with so the password it just put in memory - and has
   // already dropped from the form - does not read as an edit.
   const isFormDirty = (data?: Partial<ConnectionProfile>): boolean => {
-    if (selectedId === "__NEW__") return false;
+    if (isNew) return false;
     const saved = profiles.find((p) => p.id === selectedId);
     if (!saved) return false;
     const current = data ?? getCleanForm();
@@ -381,22 +421,22 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       }
       const res = await onTestConnection(data);
       if (!res.success) {
-        setTestResult({ success: false, text: `Connection failed: ${res.error || "Could not reach database"}` });
+        setTestResult({ success: false, text: tr("connFailed", { error: res.error || tr("connUnreachable") }) });
         return;
       }
       const outcome = await onConnect(data as ConnectionProfile, { ephemeral });
       if (outcome && !outcome.success) {
-        setTestResult({ success: false, text: outcome.error || "Connected, but the database list could not be loaded." });
+        setTestResult({ success: false, text: outcome.error || tr("connNoDbList") });
         return;
       }
       setTestResult({
         success: true,
-        text: ephemeral ? "Connected (this session only - not saved)" : "Connected successfully!",
+        text: tr(ephemeral ? "connOkSession" : "connOk"),
       });
       onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setTestResult({ success: false, text: `Connection error: ${msg}` });
+      setTestResult({ success: false, text: tr("connFailed", { error: msg }) });
     } finally {
       setConnecting(false);
     }
@@ -419,40 +459,39 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
   const handleConnect = async () => {
     const cleanData = getCleanForm();
-    if (cleanData.type !== "sqlite" && !cleanData.host) return;
-    if (cleanData.type === "sqlite" && !cleanData.filePath && !cleanData.database) return;
+    if (!checkRequired(cleanData)) return;
 
     // For brand-new connections: enforce save to disk and then connect.
-    if (selectedId === "__NEW__") {
+    if (isNew) {
       setConnecting(true);
       setTestResult(null);
       try {
         const testRes = await onTestConnection(cleanData);
         if (!testRes.success) {
-          setTestResult({ success: false, text: `Connection failed: ${testRes.error || "Could not reach database"}` });
+          setTestResult({ success: false, text: tr("connFailed", { error: testRes.error || tr("connUnreachable") }) });
           return;
         }
         setSaving(true);
         const saved = (await onSaveProfile(cleanData)) as ConnectionProfile | undefined;
         setSaving(false);
         if (!saved || !saved.id) {
-          setTestResult({ success: false, text: "Failed to save profile before connecting." });
+          setTestResult({ success: false, text: tr("connSaveBeforeFailed") });
           return;
         }
         setSelectedId(saved.id);
         const outcome = await onConnect(saved, { ephemeral: false });
         if (outcome && !outcome.success) {
-          setTestResult({ success: false, text: outcome.error || "Connected, but the database list could not be loaded." });
+          setTestResult({ success: false, text: outcome.error || tr("connNoDbList") });
           return;
         }
         setTestResult({
           success: true,
-          text: "Profile saved & connected successfully!",
+          text: tr("connOk"),
         });
         onClose();
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        setTestResult({ success: false, text: `Connection error: ${msg}` });
+        setTestResult({ success: false, text: tr("connFailed", { error: msg }) });
       } finally {
         setConnecting(false);
         setSaving(false);
@@ -484,16 +523,16 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       if (res.success) {
         const outcome = await onConnect(profile);
         if (outcome && !outcome.success) {
-          setTestResult({ success: false, text: outcome.error || "Connected, but the database list could not be loaded." });
+          setTestResult({ success: false, text: outcome.error || tr("connNoDbList") });
           return;
         }
         onClose();
       } else {
-        setTestResult({ success: false, text: `Connection failed: ${res.error || "Could not reach database"}` });
+        setTestResult({ success: false, text: tr("connFailed", { error: res.error || tr("connUnreachable") }) });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setTestResult({ success: false, text: `Connection error: ${msg}` });
+      setTestResult({ success: false, text: tr("connFailed", { error: msg }) });
     } finally {
       setConnecting(false);
     }
@@ -515,7 +554,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     if (!unlockRequest) return;
     const { profile, mode } = unlockRequest;
     if (!profile.id || !onUnlockProfile) {
-      setUnlockError("This connection has no id yet - save it first.");
+      setUnlockError(tr("connSaveFirst"));
       return;
     }
     setUnlocking(true);
@@ -533,7 +572,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setUnlockError(`Could not use that password: ${msg}`);
+      setUnlockError(tr("connBadPassword", { error: msg }));
     } finally {
       setUnlocking(false);
     }
@@ -725,6 +764,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     });
   };
 
+  const busy = connecting || unlocking || testing || saving || disconnecting;
   const isCurrentActive = Boolean(activeProfile && selectedId === activeProfile.id);
   if (!isOpen) return null;
 
@@ -738,21 +778,46 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               <Server size={15} />
             </div>
             <div className="title-text-group">
-              <span className="window-main-title">Database Connections</span>
+              <span className="window-main-title">{tr("connTitle")}</span>
               <span className={`window-sub-title${dismissible ? "" : " required"}`}>
                 {bootstrappingName
-                  ? `Reconnecting to ${bootstrappingName}...`
+                  ? tr("connReconnecting", { name: bootstrappingName })
                   : dismissible
-                    ? "Manage connection profiles and environments"
-                    : "Connect to a database to continue"}
+                    ? tr("connSubtitle")
+                    : tr("connRequired")}
               </span>
             </div>
           </div>
-          {dismissible && (
-            <button className="window-close-btn" onClick={onClose} title="Close">
-              <X size={15} />
+          <div className="window-header-actions">
+            <button
+              type="button"
+              className="window-close-btn lang-btn"
+              onClick={() => onChangeLanguage(language === "th" ? "en" : "th")}
+              title={tr("connSwitchLanguage")}
+            >
+              {language === "th" ? "EN" : "ไทย"}
             </button>
-          )}
+            <button
+              type="button"
+              className="window-close-btn"
+              onClick={onToggleTheme}
+              title={tr(theme === "dark" ? "switchThemeLight" : "switchThemeDark")}
+              aria-label={tr(theme === "dark" ? "switchThemeLight" : "switchThemeDark")}
+            >
+              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+            {dismissible && (
+              <button
+                type="button"
+                className="window-close-btn"
+                onClick={onClose}
+                title={tr("close")}
+                aria-label={tr("close")}
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="window-body">
@@ -761,7 +826,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             <div className="sidebar-top-action">
               <button className="btn btn-primary new-conn-btn" onClick={handleCreateNew}>
                 <Plus size={14} />
-                <span>New Connection</span>
+                <span>{tr("connNew")}</span>
               </button>
             </div>
 
@@ -769,7 +834,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               {sortedGroupNames.length === 0 ? (
                 <div className="empty-profiles-notice">
                   <FolderOpen size={24} className="empty-icon" />
-                  <span>No connection profiles</span>
+                  <span>{tr("connEmpty")}</span>
                 </div>
               ) : (
                 sortedGroupNames.map((groupName) => {
@@ -789,7 +854,6 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                             groupName,
                           });
                         }}
-                        title="Right-click for group options"
                       >
                         <div className="group-header-left">
                           <span className="group-arrow-icon">
@@ -802,46 +866,27 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
                         <div className="group-quick-actions" onClick={(e) => e.stopPropagation()}>
                           <button
+                            type="button"
                             className="group-tool-btn"
-                            title="Move Group Up"
-                            onClick={() => handleMoveGroup(groupName, -1)}
+                            title={tr("connGroupOptions")}
+                            aria-label={tr("connGroupOptions")}
+                            onClick={(e) => {
+                              const box = e.currentTarget.getBoundingClientRect();
+                              setGroupContextMenu({
+                                x: Math.min(box.left, window.innerWidth - 220),
+                                y: Math.min(box.bottom + 4, window.innerHeight - 240),
+                                groupName,
+                              });
+                            }}
                           >
-                            <ArrowUp size={11} />
-                          </button>
-                          <button
-                            className="group-tool-btn"
-                            title="Move Group Down"
-                            onClick={() => handleMoveGroup(groupName, 1)}
-                          >
-                            <ArrowDown size={11} />
-                          </button>
-                          <button
-                            className="group-tool-btn"
-                            title="Add Connection in this Group"
-                            onClick={() => handleCreateNewInGroup(groupName)}
-                          >
-                            <FolderPlus size={11} />
-                          </button>
-                          <button
-                            className="group-tool-btn"
-                            title="Rename Group"
-                            onClick={() => setRenamingGroup({ oldName: groupName, newName: groupName })}
-                          >
-                            <Edit2 size={11} />
-                          </button>
-                          <button
-                            className="group-tool-btn danger-tool"
-                            title="Delete Group"
-                            onClick={() => setDeletingGroup(groupName)}
-                          >
-                            <Trash2 size={11} />
+                            <MoreHorizontal size={14} />
                           </button>
                         </div>
                       </div>
 
                       {!isCollapsed && (
                         <div className="conn-items-list">
-                          {selectedId === "__NEW__" && (form.group || "Default") === groupName && (
+                          {isNew && (form.group || "Default") === groupName && (
                             <div className="conn-card-item active is-draft-card">
                               <div className="engine-avatar new-avatar">
                                 <Plus size={13} />
@@ -849,7 +894,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                               <div className="conn-card-info">
                                 <div className="card-top-line">
                                   <span className="card-title">{form.name || "New Connection"}</span>
-                                  <span className="draft-pill">Draft</span>
+                                  <span className="draft-pill">{tr("connDraft")}</span>
                                 </div>
                                 <span className="card-subtitle">
                                   {form.type?.toUpperCase()} • {form.type === "sqlite" ? form.filePath || "database.sqlite" : `${form.host || "localhost"}:${portText}`}
@@ -867,9 +912,12 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                               <div
                                 key={p.id}
                                 className={`conn-card-item ${isSelected ? "active" : ""} ${isConnected ? "is-connected" : ""}`}
-                                onClick={() => setSelectedId(p.id)}
+                                onClick={() => {
+                                  if (!isSelected) setTestResult(null);
+                                  setSelectedId(p.id);
+                                }}
                                 onDoubleClick={() => handleConnectDirectly(p)}
-                                title="Click to edit, Double-click to Connect"
+                                title={tr("connCardHint")}
                               >
                                 <div className={`engine-avatar ${typeClass}-avatar`}>
                                   <HardDrive size={13} />
@@ -879,7 +927,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                                 <div className="conn-card-info">
                                   <div className="card-top-line">
                                     <span className="card-title">{p.name}</span>
-                                    {isConnected && <span className="connected-tag">Online</span>}
+                                    {isConnected && <span className="connected-tag">{tr("connOnline")}</span>}
                                   </div>
                                   <span className="card-subtitle">
                                     <span className={`engine-type-tag ${typeClass}`}>{p.type.toUpperCase()}</span>
@@ -891,13 +939,12 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
                                 <button
                                   className="quick-zap-btn"
-                                  title="Quick Connect"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     handleConnectDirectly(p);
                                   }}
                                 >
-                                  <Zap size={11} />
+                                  {tr("connConnect")}
                                 </button>
                               </div>
                             );
@@ -918,7 +965,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 <div className="active-profile-banner">
                   <div className="banner-left">
                     <span className="pulse-green-dot" />
-                    <span className="banner-msg">Currently connected to <strong>{form.name}</strong></span>
+                    <span className="banner-msg">{tr("connCurrent", { name: form.name || "" })}</span>
                   </div>
                   {onDisconnect && (
                     <button
@@ -934,7 +981,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                       disabled={disconnecting}
                     >
                       <LogOut size={11} />
-                      <span>{disconnecting ? "Disconnecting..." : "Disconnect"}</span>
+                      <span>{disconnecting ? tr("connDisconnecting") : tr("connDisconnect")}</span>
                     </button>
                   )}
                 </div>
@@ -980,51 +1027,37 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 </div>
               </div>
 
-              {/* Status Feedback Toast / Box */}
-              {testResult && (
-                <div className={`status-feedback-box ${testResult.success ? "success" : "error"}`}>
-                  <div className="feedback-content-left">
-                    {testResult.success ? <CheckCircle2 size={14} className="feedback-icon" /> : <XCircle size={14} className="feedback-icon" />}
-                    <span className="feedback-text">{testResult.text}</span>
-                  </div>
-                  {!testResult.success && (
-                    <button
-                      type="button"
-                      className="btn-feedback-copy"
-                      onClick={() => {
-                        navigator.clipboard.writeText(testResult.text);
-                        setCopiedErrorText(true);
-                        setTimeout(() => setCopiedErrorText(false), 2000);
-                      }}
-                      title="Copy error message"
-                    >
-                      {copiedErrorText ? <Check size={11} /> : <Copy size={11} />}
-                      <span>{copiedErrorText ? "Copied" : "Copy"}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
               {/* Form Fields Canvas */}
-              <div className="form-fields-canvas">
+              <div
+                className="form-fields-canvas"
+                onKeyDown={(e) => {
+                  const el = e.target as HTMLElement;
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                  if (!(el instanceof HTMLInputElement) || el.type === "checkbox") return;
+                  e.preventDefault();
+                  if (!busy) handleConnect();
+                }}
+              >
                 <div className="field-grid-2">
                   <div className="field-group flex-2">
-                    <label className="field-label">Profile Name</label>
+                    <label className="field-label" htmlFor="conn-name">{tr("connProfileName")}</label>
                     <input
                       className="input form-input"
-                      placeholder="e.g. Production Postgres"
+                      id="conn-name"
+                      placeholder={tr("connProfileNamePh")}
                       value={form.name || ""}
                       onChange={(e) => setForm({ ...form, name: e.target.value })}
                     />
                   </div>
 
                   <div className="field-group flex-1">
-                    <label className="field-label">Group</label>
+                    <label className="field-label" htmlFor="conn-group">{tr("connGroup")}</label>
                     {isCustomGroup ? (
                       <div className="custom-group-input-wrap">
                         <input
                           className="input form-input"
-                          placeholder="Group name"
+                          id="conn-group"
+                          placeholder={tr("connGroupName")}
                           value={form.group || ""}
                           onChange={(e) => setForm({ ...form, group: e.target.value })}
                           autoFocus
@@ -1035,13 +1068,14 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                             setIsCustomGroup(false);
                             setForm({ ...form, group: "Default" });
                           }}
-                          title="Select from existing"
+                          title={tr("connPickGroup")}
                         >
                           ✕
                         </button>
                       </div>
                     ) : (
                       <select
+                        id="conn-group"
                         className="select form-select"
                         value={form.group || "Default"}
                         onChange={(e) => {
@@ -1058,7 +1092,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                             {grp}
                           </option>
                         ))}
-                        <option value="__NEW__">+ New Group...</option>
+                        <option value="__NEW__">{tr("connNewGroupOption")}</option>
                       </select>
                     )}
                   </div>
@@ -1066,11 +1100,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
                 {form.type === "sqlite" ? (
                   <div className="field-group mt-10">
-                    <label className="field-label">Database File Path</label>
+                    <label className="field-label" htmlFor="conn-file">{tr("connFilePath")}</label>
                     <div className="file-input-group">
                       <input
                         className="input form-input font-mono"
-                        placeholder="/path/to/database.sqlite or ./data/db.sqlite"
+                        id="conn-file"
+                        ref={fileInputRef}
+                        placeholder="/path/to/database.sqlite"
                         value={form.filePath || ""}
                         onChange={(e) => setForm({ ...form, filePath: e.target.value })}
                       />
@@ -1078,10 +1114,10 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                         type="button"
                         className="btn btn-secondary browse-file-btn"
                         onClick={handleBrowseSqliteFile}
-                        title="Browse file on disk"
+                        title={tr("connBrowse")}
                       >
                         <FolderOpen size={13} />
-                        <span>Browse</span>
+                        <span>{tr("connBrowse")}</span>
                       </button>
                     </div>
                   </div>
@@ -1089,21 +1125,24 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                   <>
                     <div className="field-grid-2 mt-10">
                       <div className="field-group flex-2">
-                        <label className="field-label">Host</label>
+                        <label className="field-label" htmlFor="conn-host">{tr("connHost")}</label>
                         <input
                           className="input form-input font-mono"
-                          placeholder="localhost or 127.0.0.1"
+                          id="conn-host"
+                          ref={hostInputRef}
+                          placeholder="localhost"
                           value={form.host || ""}
                           onChange={(e) => setForm({ ...form, host: e.target.value })}
                         />
                       </div>
                       <div className="field-group flex-1">
-                        <label className="field-label">Port</label>
+                        <label className="field-label" htmlFor="conn-port">{tr("connPort")}</label>
                         <input
                           type="text"
+                          id="conn-port"
                           inputMode="numeric"
                           className="input form-input font-mono"
-                          placeholder={form.type === "postgres" ? "5432" : "3306"}
+                          placeholder={engine.port}
                           value={portText}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -1117,19 +1156,23 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
                     <div className="field-grid-2 mt-10">
                       <div className="field-group">
-                        <label className="field-label">User</label>
+                        <label className="field-label" htmlFor="conn-user">{tr("connUser")}</label>
                         <input
                           className="input form-input"
-                          placeholder={form.type === "postgres" ? "postgres" : "root"}
+                          id="conn-user"
+                          placeholder={engine.user}
                           value={form.user || ""}
                           onChange={(e) => setForm({ ...form, user: e.target.value })}
                         />
                       </div>
                       <div className="field-group">
-                        <label className="field-label">Password</label>
+                        <label className="field-label" htmlFor="conn-password">{tr("connPassword")}</label>
+                        <div className="custom-group-input-wrap">
                         <input
+                          id="conn-password"
+                          autoComplete="off"
                           ref={passwordInputRef}
-                          type="password"
+                          type={showPassword ? "text" : "password"}
                           className={`input form-input${passwordFlagged ? " input-invalid" : ""}`}
                           placeholder="••••••••"
                           value={form.password || ""}
@@ -1137,13 +1180,17 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                             setForm({ ...form, password: e.target.value });
                             if (unlockError) setUnlockError(null);
                           }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && unlockRequest) {
-                              e.preventDefault();
-                              handleConnect();
-                            }
-                          }}
                         />
+                          <button
+                            type="button"
+                            className="btn-clear-group"
+                            onClick={() => setShowPassword((v) => !v)}
+                            title={tr(showPassword ? "connHidePassword" : "connShowPassword")}
+                            aria-label={tr(showPassword ? "connHidePassword" : "connShowPassword")}
+                          >
+                            {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                         {passwordHint && (
                           <span className="field-error-hint">
                             <Lock size={10} />
@@ -1154,10 +1201,11 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                     </div>
 
                     <div className="field-group mt-10">
-                      <label className="field-label">Database Name</label>
+                      <label className="field-label" htmlFor="conn-database">{tr("connDatabase")}</label>
                       <input
                         className="input form-input font-mono"
-                        placeholder={form.type === "postgres" ? "postgres" : "mysql"}
+                        id="conn-database"
+                        placeholder={engine.database}
                         value={form.database || ""}
                         onChange={(e) => setForm({ ...form, database: e.target.value })}
                       />
@@ -1174,7 +1222,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                         checked={form.savePassword !== false}
                         onChange={(e) => setForm({ ...form, savePassword: e.target.checked })}
                       />
-                      <span className="switch-label-text">Save password securely</span>
+                      <span className="switch-label-text">{tr("connSavePassword")}</span>
                     </label>
                   )}
 
@@ -1184,16 +1232,41 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                       checked={form.keepAlive === true}
                       onChange={(e) => setForm({ ...form, keepAlive: e.target.checked })}
                     />
-                    <span className="switch-label-text">Keep alive &amp; auto-reconnect</span>
+                    <span className="switch-label-text">{tr("connKeepAlive")}</span>
                   </label>
                 </div>
               </div>
             </div>
 
+            {/* Status Feedback Toast / Box */}
+            {testResult && (
+              <div role="status" className={`status-feedback-box ${testResult.success ? "success" : "error"}`}>
+                <div className="feedback-content-left">
+                  {testResult.success ? <CheckCircle2 size={14} className="feedback-icon" /> : <XCircle size={14} className="feedback-icon" />}
+                  <span className="feedback-text">{testResult.text}</span>
+                </div>
+                {!testResult.success && (
+                  <button
+                    type="button"
+                    className="btn-feedback-copy"
+                    onClick={() => {
+                      navigator.clipboard.writeText(testResult.text);
+                      setCopiedErrorText(true);
+                      setTimeout(() => setCopiedErrorText(false), 2000);
+                    }}
+                    title={tr("connCopy")}
+                  >
+                    {copiedErrorText ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedErrorText ? tr("connCopied") : tr("connCopy")}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Bottom Footer Actions */}
             <footer className="editor-footer-bar">
               <div className="footer-left">
-                {selectedId && selectedId !== "__NEW__" && (
+                {!isNew && (
                   <button
                     className="btn-del-profile"
                     onClick={() => {
@@ -1203,10 +1276,10 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                       }
                     }}
                     disabled={connecting || disconnecting}
-                    title="Delete this Profile"
+                    title={tr("connDeleteProfile")}
                   >
                     <Trash2 size={13} />
-                    <span>Delete</span>
+                    <span>{tr("connDelete")}</span>
                   </button>
                 )}
               </div>
@@ -1218,7 +1291,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                   disabled={testing || connecting || disconnecting}
                 >
                   {testing ? <RefreshCw size={13} className="spin" /> : <Zap size={13} />}
-                  <span>{testing ? "Testing..." : "Test Connection"}</span>
+                  <span>{testing ? tr("connTesting") : tr("connTest")}</span>
                 </button>
 
                 <button
@@ -1227,25 +1300,25 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                   disabled={saving || connecting || disconnecting}
                 >
                   {saving ? <RefreshCw size={13} className="spin" /> : null}
-                  <span>{saving ? "Saving..." : "Save"}</span>
+                  <span>{saving ? tr("connSaving") : tr("connSave")}</span>
                 </button>
 
                 <button
                   className="btn btn-primary connect-main-btn"
                   onClick={handleConnect}
-                  disabled={connecting || unlocking || testing || saving || disconnecting}
+                  disabled={busy}
                 >
                   {connecting || unlocking ? <RefreshCw size={13} className="spin" /> : <Zap size={13} />}
                   <span>
                     {connecting || unlocking
-                      ? "Connecting..."
-                      : selectedId === "__NEW__"
-                        ? "Save & Connect"
+                      ? tr("connConnecting")
+                      : isNew
+                        ? tr("connSaveConnect")
                         : unlockRequest
-                          ? "Unlock & Connect"
+                          ? tr("connUnlockConnect")
                           : isCurrentActive
-                            ? "Reconnect"
-                            : "Connect"}
+                            ? tr("connReconnect")
+                            : tr("connConnect")}
                   </span>
                 </button>
               </div>
@@ -1280,7 +1353,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             }}
           >
             <Edit2 size={12} />
-            <span>Rename Group</span>
+            <span>{tr("connRenameGroup")}</span>
           </button>
           <button
             className="context-menu-item"
@@ -1291,7 +1364,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             }}
           >
             <FolderPlus size={12} />
-            <span>Add Connection to Group</span>
+            <span>{tr("connAddToGroup")}</span>
           </button>
           <button
             className="context-menu-item"
@@ -1302,7 +1375,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             }}
           >
             <ArrowUp size={12} />
-            <span>Move Up</span>
+            <span>{tr("connMoveUp")}</span>
           </button>
           <button
             className="context-menu-item"
@@ -1313,7 +1386,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             }}
           >
             <ArrowDown size={12} />
-            <span>Move Down</span>
+            <span>{tr("connMoveDown")}</span>
           </button>
           <div className="context-menu-divider" />
           <button
@@ -1325,7 +1398,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             }}
           >
             <Trash2 size={12} />
-            <span>Delete Group...</span>
+            <span>{tr("connDeleteGroupMenu")}</span>
           </button>
         </div>
       )}
@@ -1336,10 +1409,10 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           <div className="submodal-card" onClick={(e) => e.stopPropagation()}>
             <div className="submodal-header">
               <Edit2 size={14} />
-              <span>Rename Group</span>
+              <span>{tr("connRenameGroup")}</span>
             </div>
             <div className="submodal-body">
-              <label className="field-label">New Group Name</label>
+              <label className="field-label">{tr("connNewGroupName")}</label>
               <input
                 className="input form-input"
                 value={renamingGroup.newName}
@@ -1353,14 +1426,14 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             </div>
             <div className="submodal-actions">
               <button className="btn btn-secondary" onClick={() => setRenamingGroup(null)}>
-                Cancel
+                {tr("connCancel")}
               </button>
               <button
                 className="btn btn-primary"
                 onClick={() => handleRenameGroup(renamingGroup.oldName, renamingGroup.newName)}
                 disabled={!renamingGroup.newName.trim()}
               >
-                Save
+                {tr("connSave")}
               </button>
             </div>
           </div>
@@ -1373,11 +1446,11 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           <div className="submodal-card" onClick={(e) => e.stopPropagation()}>
             <div className="submodal-header danger-header">
               <AlertTriangle size={14} className="danger-icon" />
-              <span>Delete Group</span>
+              <span>{tr("connDeleteGroup")}</span>
             </div>
             <div className="submodal-body">
               <p className="submodal-desc">
-                Delete group <strong>&quot;{deletingGroup}&quot;</strong>?
+                {tr("connDeleteAsk", { name: deletingGroup })}
               </p>
             </div>
             <div className="submodal-column-actions">
@@ -1386,17 +1459,17 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 onClick={() => handleDeleteGroupConfirm(deletingGroup, "move_default")}
               >
                 <Folder size={13} />
-                <span>Move connections to Default & Delete Group</span>
+                <span>{tr("connDeleteGroupMove")}</span>
               </button>
               <button
                 className="btn btn-danger submodal-btn-choice"
                 onClick={() => handleDeleteGroupConfirm(deletingGroup, "delete_all")}
               >
                 <Trash2 size={13} />
-                <span>Delete Group & All Connections</span>
+                <span>{tr("connDeleteGroupAll")}</span>
               </button>
               <button className="btn btn-secondary cancel-choice-btn" onClick={() => setDeletingGroup(null)}>
-                Cancel
+                {tr("connCancel")}
               </button>
             </div>
           </div>
@@ -1409,17 +1482,16 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           <div className="submodal-card" onClick={(e) => e.stopPropagation()}>
             <div className="submodal-header">
               <AlertTriangle size={14} />
-              <span>Unsaved changes</span>
+              <span>{tr("connUnsaved")}</span>
             </div>
             <div className="submodal-body">
               <p className="submodal-desc">
-                This profile has edits that are not saved. Connecting with the saved values would
-                ignore them - which values should be used?
+                {tr("connUnsavedDesc")}
               </p>
             </div>
             <div className="submodal-actions">
               <button className="btn btn-secondary" onClick={() => setPendingConnect(null)}>
-                Cancel
+                {tr("connCancel")}
               </button>
               <button
                 className="btn btn-secondary"
@@ -1430,7 +1502,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 }}
               >
                 <Zap size={12} />
-                <span>Connect without saving</span>
+                <span>{tr("connWithoutSaving")}</span>
               </button>
               <button
                 className="btn btn-primary"
@@ -1444,14 +1516,14 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                     await connectWith(saved && saved.id ? saved : (data as Partial<ConnectionProfile>), false);
                   } catch (err: unknown) {
                     const msg = err instanceof Error ? err.message : String(err);
-                    setTestResult({ success: false, text: `Save failed: ${msg}` });
+                    setTestResult({ success: false, text: tr("connSaveFailed", { error: msg }) });
                   } finally {
                     setSaving(false);
                   }
                 }}
               >
                 <CheckCircle2 size={12} />
-                <span>Save &amp; Connect</span>
+                <span>{tr("connSaveConnect")}</span>
               </button>
             </div>
           </div>
@@ -1464,16 +1536,16 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           <div className="submodal-card" onClick={(e) => e.stopPropagation()}>
             <div className="submodal-header danger-header">
               <AlertTriangle size={14} className="danger-icon" />
-              <span>Delete Profile</span>
+              <span>{tr("connDeleteProfile")}</span>
             </div>
             <div className="submodal-body">
               <p className="submodal-desc">
-                Delete profile <strong>&quot;{confirmDeleteProfile.name}&quot;</strong>?
+                {tr("connDeleteAsk", { name: confirmDeleteProfile.name })}
               </p>
             </div>
             <div className="submodal-actions">
               <button className="btn btn-secondary" onClick={() => setConfirmDeleteProfile(null)}>
-                Cancel
+                {tr("connCancel")}
               </button>
               <button
                 className="btn btn-danger"
@@ -1485,7 +1557,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 }}
               >
                 <Trash2 size={12} />
-                <span>Confirm</span>
+                <span>{tr("connDelete")}</span>
               </button>
             </div>
           </div>
@@ -1506,8 +1578,8 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         }
 
         .modal-window {
-          width: 820px;
-          height: 560px;
+          width: 880px;
+          height: 620px;
           max-width: 95vw;
           max-height: 90vh;
           background: var(--bg-app);
@@ -1554,13 +1626,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           gap: 8px;
         }
         .window-main-title {
-          font-size: 13px;
+          font-size: 14px;
           font-weight: 600;
           color: var(--text-main);
           letter-spacing: -0.2px;
         }
         .window-sub-title {
-          font-size: 11px;
+          font-size: 12px;
           color: var(--text-muted);
         }
         .window-sub-title.required {
@@ -1580,6 +1652,16 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           50% { transform: scale(1.25); opacity: 0.6; }
         }
 
+        .window-header-actions {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .window-close-btn.lang-btn {
+          font-size: 12px;
+          font-weight: 600;
+          min-width: 32px;
+        }
         .window-close-btn {
           background: transparent;
           border: none;
@@ -1606,7 +1688,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
         /* Left Master Sidebar */
         .conn-sidebar {
-          width: 240px;
+          width: 260px;
           background: var(--bg-sidebar);
           border-right: 1px solid var(--border-light);
           display: flex;
@@ -1619,8 +1701,8 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         }
         .new-conn-btn {
           width: 100%;
-          height: 30px;
-          font-size: 11.5px;
+          height: 32px;
+          font-size: 12.5px;
           font-weight: 600;
           gap: 6px;
           border-radius: var(--radius-sm, 6px);
@@ -1639,7 +1721,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           padding: 36px 12px;
           text-align: center;
           color: var(--text-muted);
-          font-size: 11px;
+          font-size: 12px;
           display: flex;
           flex-direction: column;
           align-items: center;
@@ -1660,7 +1742,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           border-radius: var(--radius-xs, 4px);
           cursor: pointer;
           color: var(--text-muted);
-          font-size: 10.5px;
+          font-size: 11px;
           font-weight: 600;
           text-transform: uppercase;
           letter-spacing: 0.3px;
@@ -1686,7 +1768,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           white-space: nowrap;
         }
         .group-count-badge {
-          font-size: 9px;
+          font-size: 10px;
           color: var(--text-muted);
           background: var(--bg-tertiary);
           padding: 1px 4px;
@@ -1695,12 +1777,9 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         }
 
         .group-quick-actions {
-          display: none;
+          display: flex;
           align-items: center;
           gap: 2px;
-        }
-        .conn-group-header:hover .group-quick-actions {
-          display: flex;
         }
         .group-tool-btn {
           background: transparent;
@@ -1733,7 +1812,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           display: flex;
           align-items: center;
           gap: 8px;
-          padding: 6px 8px;
+          padding: 8px 8px;
           border-radius: var(--radius-sm, 6px);
           cursor: pointer;
           border: 1px solid transparent;
@@ -1798,7 +1877,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           gap: 4px;
         }
         .card-title {
-          font-size: 11px;
+          font-size: 12.5px;
           font-weight: 500;
           color: var(--text-main);
           overflow: hidden;
@@ -1806,7 +1885,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           white-space: nowrap;
         }
         .connected-tag {
-          font-size: 8px;
+          font-size: 9.5px;
           font-weight: 600;
           color: var(--accent-green);
           background: rgba(16, 185, 129, 0.1);
@@ -1815,7 +1894,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           text-transform: uppercase;
         }
         .draft-pill {
-          font-size: 8px;
+          font-size: 9.5px;
           font-weight: 500;
           color: var(--text-muted);
           background: var(--bg-tertiary);
@@ -1826,14 +1905,14 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           display: flex;
           align-items: center;
           gap: 4px;
-          font-size: 9.5px;
+          font-size: 11px;
           color: var(--text-muted);
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
         }
         .engine-type-tag {
-          font-size: 8px;
+          font-size: 9.5px;
           font-family: var(--font-mono);
           font-weight: 500;
           padding: 0 3px;
@@ -1857,7 +1936,9 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           color: var(--btn-primary-text);
           border: none;
           border-radius: 4px;
-          padding: 2.5px 5px;
+          padding: 4px 8px;
+          font-size: 11px;
+          font-weight: 600;
           cursor: pointer;
           transition: all 0.12s ease;
         }
@@ -1903,14 +1984,14 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           gap: 6px;
         }
         .banner-msg {
-          font-size: 11px;
+          font-size: 12px;
           color: var(--text-sub);
         }
         .btn-disconnect-chip {
           background: transparent;
           border: 1px solid rgba(239, 68, 68, 0.25);
           color: var(--accent-rose, #f87171);
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 500;
           padding: 2px 6px;
           border-radius: 4px;
@@ -1947,7 +2028,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           border: 1px solid transparent;
           background: transparent;
           color: var(--text-sub);
-          font-size: 11px;
+          font-size: 12.5px;
           font-weight: 500;
           border-radius: var(--radius-xs, 4px);
           cursor: pointer;
@@ -1995,18 +2076,18 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         .field-group {
           display: flex;
           flex-direction: column;
-          gap: 3px;
+          gap: 5px;
           flex: 1;
         }
         .field-label {
-          font-size: 10.5px;
+          font-size: 12px;
           font-weight: 500;
           color: var(--text-muted);
         }
         .form-input, .form-select {
           width: 100%;
-          height: 28px;
-          font-size: 11.5px;
+          height: 32px;
+          font-size: 13px;
           border-radius: var(--radius-sm, 6px);
         }
         .form-input.input-invalid,
@@ -2018,7 +2099,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           display: flex;
           align-items: center;
           gap: 4px;
-          font-size: 9.5px;
+          font-size: 11px;
           color: var(--accent-red);
         }
 
@@ -2046,8 +2127,8 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         }
         .browse-file-btn {
           flex-shrink: 0;
-          height: 28px;
-          font-size: 11px;
+          height: 32px;
+          font-size: 12px;
           gap: 4px;
           padding: 0 10px;
         }
@@ -2077,7 +2158,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           cursor: pointer;
         }
         .switch-label-text {
-          font-size: 11px;
+          font-size: 12px;
           color: var(--text-sub);
           font-weight: 500;
         }
@@ -2091,9 +2172,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           align-items: center;
           justify-content: space-between;
           gap: 8px;
+          margin: 0 20px 12px;
+          max-height: 96px;
+          overflow-y: auto;
+          flex-shrink: 0;
           padding: 7px 10px;
           border-radius: var(--radius-sm, 6px);
-          font-size: 11px;
+          font-size: 12px;
         }
         .feedback-content-left {
           display: flex;
@@ -2128,7 +2213,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           background: var(--bg-card);
           border: 1px solid var(--border-medium);
           border-radius: var(--radius-xs, 4px);
-          font-size: 9.5px;
+          font-size: 11px;
           color: var(--text-main);
           cursor: pointer;
           flex-shrink: 0;
@@ -2159,7 +2244,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           gap: 4px;
           padding: 4px 8px;
           border-radius: var(--radius-sm, 6px);
-          font-size: 11px;
+          font-size: 12px;
           font-weight: 500;
           cursor: pointer;
           transition: all 0.12s ease;
@@ -2171,12 +2256,12 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
         }
 
         .test-btn, .save-btn {
-          height: 28px;
-          font-size: 11px;
+          height: 32px;
+          font-size: 12px;
         }
         .connect-main-btn {
-          height: 28px;
-          font-size: 11.5px;
+          height: 32px;
+          font-size: 12.5px;
           font-weight: 600;
           padding: 0 12px;
           gap: 5px;
