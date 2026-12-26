@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/thutil/dodb/internal/dbcore"
 	"github.com/thutil/dodb/internal/dialect"
 	"github.com/thutil/dodb/internal/model"
 	"github.com/thutil/dodb/internal/orderedjson"
@@ -63,10 +64,9 @@ func (s *Service) GetTableConstraints(id, database, table string) (TableConstrai
 	schema, tbl := splitSchemaTable(profile.Type, table)
 
 	var (
-		idxRows, fkRows []*orderedjson.Object
-		indexes         []Index
-		pkName          *string
-		fks             []ForeignKey
+		idxRows []*orderedjson.Object
+		indexes []Index
+		pkName  *string
 	)
 
 	switch profile.Type {
@@ -76,45 +76,129 @@ func (s *Service) GetTableConstraints(id, database, table string) (TableConstrai
 			return TableConstraints{}, fmt.Errorf("Could not read the indexes of this table: %w", err)
 		}
 		indexes, pkName = groupIndexes(idxRows, "index_name", "column_name", "seq", "is_unique", "is_primary", nil)
-
-		fkRows, err = pool.Query(ctx(), pgForeignKeyQuery(profile.Type, schema, tbl), nil)
-		if err != nil {
-			return TableConstraints{}, fmt.Errorf("Could not read the foreign keys of this table: %w", err)
-		}
-		fks = groupForeignKeys(fkRows, pgAction)
 	case model.Mssql:
 		idxRows, err = pool.Query(ctx(), mssqlIndexQuery(profile.Type, schema, tbl), nil)
 		if err != nil {
 			return TableConstraints{}, fmt.Errorf("Could not read the indexes of this table: %w", err)
 		}
 		indexes, pkName = groupIndexes(idxRows, "index_name", "column_name", "seq", "is_unique", "is_primary", nil)
-
-		fkRows, err = pool.Query(ctx(), mssqlForeignKeyQuery(profile.Type, schema, tbl), nil)
-		if err != nil {
-			return TableConstraints{}, fmt.Errorf("Could not read the foreign keys of this table: %w", err)
-		}
-		fks = groupForeignKeys(fkRows, mssqlAction)
 	default:
 		idxRows, err = pool.Query(ctx(), "SHOW INDEX FROM `"+strings.ReplaceAll(tbl, "`", "")+"`", nil)
 		if err != nil {
 			return TableConstraints{}, fmt.Errorf("Could not read the indexes of this table: %w", err)
 		}
 		indexes, pkName = groupIndexes(idxRows, "Key_name", "Column_name", "Seq_in_index", "Non_unique", "", mysqlIndexFlags)
-
-		fkRows, err = pool.Query(ctx(), myForeignKeyQuery(profile.Type, tbl), nil)
-		if err != nil {
-			return TableConstraints{}, fmt.Errorf("Could not read the foreign keys of this table: %w", err)
-		}
-		fks = groupForeignKeys(fkRows, myAction)
 	}
+
+	fkRows, action, err := foreignKeyRows(pool, profile.Type, table)
+	if err != nil {
+		return TableConstraints{}, err
+	}
+	fks := groupForeignKeys(fkRows, action)
 
 	if indexes == nil {
 		indexes = []Index{}
 	}
-	if fks == nil {
-		fks = []ForeignKey{}
-	}
 	return TableConstraints{Indexes: indexes, ForeignKeys: fks, PrimaryKeyName: pkName}, nil
+}
+
+// foreignKeyRows reads a server engine's foreign keys, one row per column, with
+// the function that spells its referential actions.
+func foreignKeyRows(pool *dbcore.Pool, db model.SupportedDB, table string) ([]*orderedjson.Object, func(string) string, error) {
+	schema, tbl := splitSchemaTable(db, table)
+
+	var query string
+	var action func(string) string
+	switch db {
+	case model.Postgres:
+		query, action = pgForeignKeyQuery(db, schema, tbl), pgAction
+	case model.Mssql:
+		query, action = mssqlForeignKeyQuery(db, schema, tbl), mssqlAction
+	default:
+		query, action = myForeignKeyQuery(db, tbl), myAction
+	}
+
+	rows, err := pool.Query(ctx(), query, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("Could not read the foreign keys of this table: %w", err)
+	}
+	return rows, action, nil
+}
+
+// GetForeignKeys reports the foreign keys the grid can follow.
+//
+// Separate from GetTableConstraints because it covers SQLite too. Adding SQLite
+// there would change what the dump writes: it turns those keys into ALTER TABLE
+// ADD CONSTRAINT, which SQLite does not support.
+func (s *Service) GetForeignKeys(id, database, table string) ([]ForeignKey, error) {
+	profile, err := s.DB.ResolveProfile(id)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := s.DB.GetPool(ctx(), profile, database)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Type == model.Sqlite {
+		return sqliteForeignKeys(pool, table)
+	}
+
+	rows, action, err := foreignKeyRows(pool, profile.Type, table)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Type == model.Mariadb {
+		// The table name comes back without its database, so a key into another
+		// database would open a same-named local table.
+		local := rows[:0]
+		for _, row := range rows {
+			if asBoolish(mustGet(row, "ref_is_local")) {
+				local = append(local, row)
+			}
+		}
+		rows = local
+	}
+	return groupForeignKeys(rows, action), nil
+}
+
+func sqliteForeignKeys(pool *dbcore.Pool, table string) ([]ForeignKey, error) {
+	quote := func(name string) string { return dialect.QuoteTable(model.Sqlite, name) }
+
+	rows, err := pool.Query(ctx(), "PRAGMA foreign_key_list("+quote(table)+")", nil)
+	if err != nil {
+		return nil, fmt.Errorf("Could not read the foreign keys of this table: %w", err)
+	}
+
+	mapped := make([]*orderedjson.Object, 0, len(rows))
+	for _, row := range rows {
+		refTable := asString(mustGet(row, "table"))
+		refColumn := asString(mustGet(row, "to"))
+		if refColumn == "" {
+			// "REFERENCES parent" with no column means the parent's primary key.
+			seq := asSeq(mustGet(row, "seq"))
+			info, err := pool.Query(ctx(), "PRAGMA table_info("+quote(refTable)+")", nil)
+			if err != nil {
+				return nil, fmt.Errorf("Could not read the primary key of %s: %w", refTable, err)
+			}
+			for _, col := range info {
+				if asSeq(mustGet(col, "pk")) == seq+1 {
+					refColumn = asString(mustGet(col, "name"))
+				}
+			}
+		}
+
+		out := orderedjson.NewObject(7)
+		out.Set("fk_name", "fk_"+asString(mustGet(row, "id")))
+		out.Set("column_name", asString(mustGet(row, "from")))
+		out.Set("ref_table", refTable)
+		out.Set("ref_column", refColumn)
+		out.Set("on_delete", asString(mustGet(row, "on_delete")))
+		out.Set("on_update", asString(mustGet(row, "on_update")))
+		out.Set("seq", mustGet(row, "seq"))
+		mapped = append(mapped, out)
+	}
+	// SQLite spells its actions the way information_schema does.
+	return groupForeignKeys(mapped, myAction), nil
 }
 
 // splitSchemaTable splits a possibly schema-qualified name.
@@ -343,7 +427,8 @@ func myForeignKeyQuery(db model.SupportedDB, table string) string {
                     k.REFERENCED_COLUMN_NAME AS ref_column,
                     r.DELETE_RULE AS on_delete,
                     r.UPDATE_RULE AS on_update,
-                    k.ORDINAL_POSITION AS seq
+                    k.ORDINAL_POSITION AS seq,
+                    (k.REFERENCED_TABLE_SCHEMA = k.TABLE_SCHEMA) AS ref_is_local
                 FROM information_schema.KEY_COLUMN_USAGE k
                 JOIN information_schema.REFERENTIAL_CONSTRAINTS r
                   ON r.CONSTRAINT_NAME = k.CONSTRAINT_NAME

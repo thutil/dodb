@@ -61,7 +61,7 @@ import { AboutModal } from "../components/AboutModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { Language, t } from "../utils/i18n";
 import { AlertCircle, X, CheckCircle2, Download, Upload, XCircle } from "lucide-react";
-import { ConnectionProfile, ColumnInfo, TableRowData, QueryExecutionResult, ColumnFilter, DBType } from "../types";
+import { ConnectionProfile, ColumnInfo, TableRowData, QueryExecutionResult, ColumnFilter, DBType, ForeignKeyInfo, ExplainResult } from "../types";
 import { DdlResult } from "../components/tableDesign/draft";
 import {
   quoteTableIdent,
@@ -84,6 +84,16 @@ const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000];
 
 type ViewLists = { views: string[]; matviews: string[] };
 const NO_VIEWS: ViewLists = { views: [], matviews: [] };
+
+/** What the data grid is showing: enough to leave a table and come back to it. */
+interface GridState {
+  table: string;
+  page: number;
+  sortColumn: string | null;
+  sortOrder: "ASC" | "DESC";
+  searchQuery: string;
+  filters: ColumnFilter[];
+}
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:5820/api";
 
@@ -226,6 +236,12 @@ export default function Home() {
   const reconnectingRef = React.useRef(false);
   const reconnectExhaustedRef = React.useRef<Set<string>>(new Set());
   const bootstrappedRef = React.useRef(false);
+  const [foreignKeys, setForeignKeys] = useState<ForeignKeyInfo[]>([]);
+  const [schemaRevision, setSchemaRevision] = useState(0);
+  // Grid states to return to after following foreign keys, most recent last.
+  const [gridBackStack, setGridBackStack] = useState<GridState[]>([]);
+  // What the next table should open with; consumed by the reset effect below.
+  const pendingGridStateRef = React.useRef<GridState | null>(null);
   const softReloadRef = React.useRef<() => void>(() => {});
 
   // Auto-detect OS Theme on mount and load saved language & UI scale
@@ -677,15 +693,88 @@ export default function Home() {
     }
   }, [activeDatabase, fetchTables]);
 
+  const applyGridState = useCallback((state: GridState) => {
+    setPage(state.page);
+    setSortColumn(state.sortColumn);
+    setSortOrder(state.sortOrder);
+    setSearchQuery(state.searchQuery);
+    setFilters(state.filters);
+  }, []);
+
   // Reset pagination, sorting, filters, search, and table error when switching table, database, or connection
   useEffect(() => {
+    const pending = pendingGridStateRef.current;
+    pendingGridStateRef.current = null;
+    setTableError(null);
+    if (pending && pending.table === activeTable) {
+      applyGridState(pending);
+      return;
+    }
+    // Reached some other way than a foreign key, so there is nothing to go back to.
+    setGridBackStack([]);
     setPage(0);
     setSortColumn(null);
     setSortOrder("ASC");
     setSearchQuery("");
     setFilters([]);
-    setTableError(null);
-  }, [activeProfile?.id, activeDatabase, activeTable]);
+  }, [activeProfile?.id, activeDatabase, activeTable, applyGridState]);
+
+  // Foreign keys only add links to the grid, so failing to read them is not an error.
+  useEffect(() => {
+    setForeignKeys([]);
+    if (!activeProfile?.id || !activeDatabase || !activeTable || activeIsView) return;
+    let stale = false;
+    apiClient
+      .getForeignKeys(activeProfile.id, activeDatabase, activeTable)
+      .then((keys) => {
+        if (!stale) setForeignKeys(keys || []);
+      })
+      .catch((err) => console.warn(`Could not read foreign keys of ${activeTable}:`, err));
+    return () => {
+      stale = true;
+    };
+  }, [activeProfile?.id, activeDatabase, activeTable, activeIsView, schemaRevision]);
+
+  // Only keys whose target is a listed table can be followed. Some servers report
+  // the name in another case than the table list does.
+  const followableForeignKeys = useMemo(
+    () =>
+      foreignKeys.flatMap((fk) => {
+        const refTable =
+          tables.find((name) => name === fk.refTable) ??
+          tables.find((name) => name.toLowerCase() === fk.refTable.toLowerCase());
+        return refTable ? [{ ...fk, refTable }] : [];
+      }),
+    [foreignKeys, tables],
+  );
+
+  const openGridState = (state: GridState) => {
+    if (state.table === activeTable) {
+      applyGridState(state);
+      return;
+    }
+    pendingGridStateRef.current = state;
+    fetchSeqRef.current += 1;
+    setRows([]);
+    setColumns([]);
+    setTotalRows(0);
+    setLoadingData(true);
+    setActiveTable(state.table);
+  };
+
+  const handleFollowForeignKey = (table: string, keyFilters: ColumnFilter[]) => {
+    if (!activeTable) return;
+    const current: GridState = { table: activeTable, page, sortColumn, sortOrder, searchQuery, filters };
+    setGridBackStack((stack) => [...stack, current]);
+    openGridState({ table, page: 0, sortColumn: null, sortOrder: "ASC", searchQuery: "", filters: keyFilters });
+  };
+
+  const handleGridBack = () => {
+    const previous = gridBackStack[gridBackStack.length - 1];
+    if (!previous) return;
+    setGridBackStack((stack) => stack.slice(0, -1));
+    openGridState(previous);
+  };
 
   const fetchTableData = useCallback(async (isSilent = false) => {
     if (!activeProfile || !activeDatabase || !activeTable) return;
@@ -1102,6 +1191,35 @@ export default function Home() {
     }
   };
 
+  const handleExplainSql = async (sql: string, analyze: boolean): Promise<ExplainResult> => {
+    if (!activeProfile || !activeDatabase) {
+      throw new Error("Please select an active database connection before running SQL queries.");
+    }
+    const start = performance.now();
+    const log = {
+      profileId: activeProfile.id,
+      profileName: activeProfile.name,
+      dbType: activeProfile.type,
+      database: activeDatabase,
+      actionType: "QUERY",
+      sql: `${analyze ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${sql}`,
+    };
+    try {
+      const plan = await apiClient.explainQuery(activeProfile.id, activeDatabase, sql, analyze);
+      auditLogger.addLog({ ...log, status: "SUCCESS", executionTimeMs: Math.round(performance.now() - start) });
+      return plan;
+    } catch (err: any) {
+      const msg = typeof err === "string" ? err : err?.message || String(err);
+      auditLogger.addLog({
+        ...log,
+        status: "ERROR",
+        executionTimeMs: Math.round(performance.now() - start),
+        errorMessage: msg,
+      });
+      throw new Error(msg);
+    }
+  };
+
   // Handle Commit Changes (Atomic Database Transaction)
   const handleCommitChanges = async (changes: PendingChanges): Promise<CommitResult> => {
     if (!activeProfile || !activeTable) {
@@ -1229,6 +1347,7 @@ export default function Home() {
     if (activeTable === oldName) {
       setActiveTable(newName);
     }
+    setSchemaRevision((n) => n + 1);
     fetchTableData();
     showToast({
       type: "success",
@@ -1598,6 +1717,7 @@ export default function Home() {
                     theme={theme}
                     language={language}
                     onExecuteSql={handleExecuteSql}
+                    onExplainSql={handleExplainSql}
                     onCommitChanges={handleCommitChanges}
                   />
                 </ViewErrorBoundary>
@@ -1659,6 +1779,10 @@ export default function Home() {
                   onCreateTable={() => setIsCreateTableOpen(true)}
                   language={language}
                   readOnly={activeIsView}
+                  foreignKeys={followableForeignKeys}
+                  onFollowForeignKey={handleFollowForeignKey}
+                  backTable={gridBackStack[gridBackStack.length - 1]?.table}
+                  onBack={handleGridBack}
                 />
               ) : activeView === "sql" || activeView === "visual-query" ? null : activeView === "diagram" ? (
                 <SchemaDiagram

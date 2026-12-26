@@ -1,4 +1,4 @@
-import { ConnectionProfile } from "../types";
+import { ConnectionProfile, ExplainResult, ForeignKeyInfo } from "../types";
 import type {
   ImportFileInfo,
   ImportPreview,
@@ -157,6 +157,12 @@ export const apiClient = {
   },
   getTableConstraints: async (id: string, database: string, table: string) => {
     return await invoke("get_table_constraints", { id, database, table });
+  },
+  getForeignKeys: async (id: string, database: string, table: string): Promise<ForeignKeyInfo[]> => {
+    return await invoke("get_foreign_keys", { id, database, table });
+  },
+  explainQuery: async (id: string, database: string, sql: string, analyze: boolean): Promise<ExplainResult> => {
+    return await invoke("explain_query", { id, database, sql, analyze });
   },
   executeDdl: async (id: string, database: string, statements: string[]) => {
     return await invoke("execute_ddl", { id, database, statements });

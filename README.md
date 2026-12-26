@@ -97,6 +97,7 @@ Write and execute raw SQL with IDE-grade tools.
 - **Highlight to Run** — Highlight any SQL query segment and execute only that text with `Cmd + Enter`.
 - **Multi-Statement Engine** — Sequentially execute multi-statement SQL scripts with separate result tabs.
 - **Execution Metrics** — Real-time query execution duration and affected row indicators.
+- **Visual Query Plans** — See how a query will run as a tree that marks full scans and the costliest step. On PostgreSQL, Explain Analyze adds actual rows and timings. Not available for SQL Server yet.
 
 <p align="center">
   <img src="docs/screenshot/autocomplete.png" alt="Monaco SQL Console and Autocomplete" width="100%" />
@@ -111,6 +112,7 @@ Explore and edit database records with safety and speed.
 - **Virtual Data Grid** — Smooth 60fps scrolling across large datasets.
 - **Cell Badges** — Distinct badges for DateTime, Booleans, JSON, Binary/BLOB, Enums, UUIDs, Primary Keys, and Spatial Geometries.
 - **Transactional Staging Bar** — Review staged mutations (Insert, Update, Delete) with diff review and atomic rollback before committing.
+- **Follow Foreign Keys** — Click a foreign key value to open the referenced row, then go back to where you were.
 - **Multi-Select & Batch Operations** — Select multiple rows or index ranges with `Cmd/Ctrl + Click` or `Shift + Click` for batch deletion or clipboard export.
 
 <p align="center">

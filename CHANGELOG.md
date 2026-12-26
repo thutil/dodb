@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Follow Foreign Keys in the Data Grid**:
+  - Foreign key cells have a link that opens the referenced table filtered to that row, also in the cell's right-click menu. Composite keys filter on every column, and a key containing `NULL` has no link.
+  - A back button returns to the previous table with its page, sorting, search and filters restored.
+  - Staged edits trigger the usual confirmation before they are discarded.
+- **Visual Query Plans**:
+  - **Explain** in the SQL console shows the plan as a tree with each step's estimated rows and cost, and marks full table scans and the costliest step. The query is only planned, not run. Available for PostgreSQL, MySQL, MariaDB and SQLite.
+  - **Explain Analyze** (PostgreSQL) runs a `SELECT` in a read-only transaction with a 60-second limit and shows actual rows and the time spent in each step. It also marks wrong row estimates and data spilled to disk.
+
 ## [0.4.9] - 2026-11-11
 
 ### Changed
