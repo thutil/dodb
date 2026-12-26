@@ -23,6 +23,7 @@ import {
   Workflow,
   Upload,
   Settings as SettingsIcon,
+  ArrowUpCircle,
 } from "lucide-react";
 import { ConnectionProfile, DBType } from "../types";
 import { quoteTableIdent } from "../utils/ddlBuilder";
@@ -47,6 +48,8 @@ interface HeaderProps {
   onOpenCommandPalette?: () => void;
   onOpenAbout?: () => void;
   onOpenSettings?: () => void;
+  /** Tag of a newer release, when there is one. */
+  updateVersion?: string;
   onViewStructure?: (table: string) => void;
   onOpenInSql?: (sql: string) => void;
   onRefreshDatabases?: () => void;
@@ -76,6 +79,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCommandPalette,
   onOpenAbout,
   onOpenSettings,
+  updateVersion,
   onViewStructure,
   onOpenInSql,
   onRefreshDatabases,
@@ -166,6 +170,20 @@ export const Header: React.FC<HeaderProps> = ({
           <img src="/icon.png" alt="dodb mascot" className="brand-mascot-img" />
           <span className="brand-title">DODB</span>
         </div>
+
+        {updateVersion && (
+          <button
+            type="button"
+            className="update-badge"
+            onClick={onOpenAbout}
+            aria-label={t("headerUpdateAvailableTooltip", language, { version: updateVersion })}
+            data-tooltip={t("headerUpdateAvailableTooltip", language, { version: updateVersion })}
+            data-tooltip-pos="bottom"
+          >
+            <ArrowUpCircle size={11} />
+            <span>{updateVersion}</span>
+          </button>
+        )}
 
         {activeProfile && (
           <div className="header-breadcrumb" ref={breadcrumbRef}>
@@ -684,6 +702,27 @@ export const Header: React.FC<HeaderProps> = ({
           font-size: 12px;
           letter-spacing: -0.2px;
           line-height: 1;
+        }
+
+        .update-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          height: 20px;
+          padding: 0 7px;
+          border-radius: 10px;
+          border: 1px solid var(--accent-blue);
+          background: transparent;
+          color: var(--accent-blue);
+          font-size: 10.5px;
+          font-weight: 600;
+          white-space: nowrap;
+          flex-shrink: 0;
+          cursor: pointer;
+          -webkit-app-region: no-drag;
+        }
+        .update-badge:hover {
+          background: var(--bg-hover);
         }
 
         .header-breadcrumb {

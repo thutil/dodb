@@ -57,11 +57,12 @@ const SchemaDiagram = dynamic(
 import { VisualQueryBuilder } from "../components/VisualQueryBuilder";
 import { CommandPalette } from "../components/CommandPalette";
 import { ImportModal } from "../components/ImportModal";
+import { UpdateCheckResult, checkForUpdate, isReleaseVersion } from "../utils/updater";
 import { AboutModal } from "../components/AboutModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { Language, t } from "../utils/i18n";
-import { AlertCircle, X, CheckCircle2, Download, Upload, XCircle } from "lucide-react";
-import { ConnectionProfile, ColumnInfo, TableRowData, QueryExecutionResult, ColumnFilter, DBType } from "../types";
+import { AlertCircle, X, CheckCircle2, Download, Upload, XCircle, ArrowUpCircle } from "lucide-react";
+import { ConnectionProfile, ColumnInfo, TableRowData, QueryExecutionResult, ColumnFilter, DBType, ForeignKeyInfo, ExplainResult } from "../types";
 import { DdlResult } from "../components/tableDesign/draft";
 import {
   quoteTableIdent,
@@ -76,6 +77,8 @@ import { auditLogger } from "../utils/auditLogger";
 import { dumpManager, DumpProgress } from "../utils/dumpManager";
 import { importManager, ImportProgress, ImportReport } from "../utils/importManager";
 
+const UPDATE_DISMISSED_KEY = "dodb_update_dismissed";
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "0.0.0-dev";
 const SESSION_ID_PREFIX = "session-";
 const LAST_PROFILE_KEY = "dodb_last_active_profile";
@@ -84,6 +87,16 @@ const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000];
 
 type ViewLists = { views: string[]; matviews: string[] };
 const NO_VIEWS: ViewLists = { views: [], matviews: [] };
+
+/** What the data grid is showing: enough to leave a table and come back to it. */
+interface GridState {
+  table: string;
+  page: number;
+  sortColumn: string | null;
+  sortOrder: "ASC" | "DESC";
+  searchQuery: string;
+  filters: ColumnFilter[];
+}
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:5820/api";
 
@@ -155,6 +168,10 @@ export default function Home() {
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult>({ status: "idle" });
+  // Kept apart from updateResult so a later failed check does not hide it.
+  const [newRelease, setNewRelease] = useState<{ tag: string; url: string } | null>(null);
+  const [showUpdateToast, setShowUpdateToast] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [language, setLanguage] = useState<Language>("en");
   const [uiScale, setUiScale] = useState<number>(100);
@@ -226,6 +243,12 @@ export default function Home() {
   const reconnectingRef = React.useRef(false);
   const reconnectExhaustedRef = React.useRef<Set<string>>(new Set());
   const bootstrappedRef = React.useRef(false);
+  const [foreignKeys, setForeignKeys] = useState<ForeignKeyInfo[]>([]);
+  const [schemaRevision, setSchemaRevision] = useState(0);
+  // Grid states to return to after following foreign keys, most recent last.
+  const [gridBackStack, setGridBackStack] = useState<GridState[]>([]);
+  // What the next table should open with; consumed by the reset effect below.
+  const pendingGridStateRef = React.useRef<GridState | null>(null);
   const softReloadRef = React.useRef<() => void>(() => {});
 
   // Auto-detect OS Theme on mount and load saved language & UI scale
@@ -278,18 +301,69 @@ export default function Home() {
     } catch (e) { }
   };
 
-  // Ask the backend for its version; falls back to the build-time value.
-  useEffect(() => {
-    const loadVersion = async () => {
-      try {
-        const v = await apiClient.appVersion();
-        if (v) setAppVersion(v);
-      } catch {
-        // Fallback to build-time process.env.NEXT_PUBLIC_APP_VERSION
-      }
-    };
-    loadVersion();
+  const applyUpdateResult = useCallback((res: UpdateCheckResult) => {
+    setUpdateResult(res);
+    if (res.status === "update-available" && res.latestTag && res.releaseUrl) {
+      setNewRelease({ tag: res.latestTag, url: res.releaseUrl });
+    } else if (res.status === "up-to-date") {
+      setNewRelease(null);
+      setShowUpdateToast(false);
+    }
   }, []);
+
+  // Ask the backend for its version (falling back to the build-time value), then
+  // look for a newer release now and once a day: on macOS closing the window
+  // leaves the app running, so a launch-only check could go stale for weeks.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const autoCheck = async (version: string) => {
+      const res = await checkForUpdate(version);
+      // Being offline is not worth reporting for a check nobody asked for.
+      if (cancelled || res.status === "error") return;
+      applyUpdateResult(res);
+      if (res.status !== "update-available") return;
+      let dismissed: string | null = null;
+      try {
+        dismissed = localStorage.getItem(UPDATE_DISMISSED_KEY);
+      } catch { }
+      if (dismissed !== res.latestTag) setShowUpdateToast(true);
+    };
+
+    const start = async () => {
+      let version: string;
+      try {
+        version = await apiClient.appVersion();
+      } catch {
+        return; // Keep the build-time process.env.NEXT_PUBLIC_APP_VERSION
+      }
+      if (cancelled || !version) return;
+      setAppVersion(version);
+      if (!isReleaseVersion(version)) return;
+      autoCheck(version);
+      timer = setInterval(() => autoCheck(version), UPDATE_CHECK_INTERVAL_MS);
+    };
+    start();
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [applyUpdateResult]);
+
+  const handleCheckUpdate = async () => {
+    setUpdateResult({ status: "checking" });
+    applyUpdateResult(await checkForUpdate(appVersion));
+  };
+
+  const dismissUpdateToast = () => {
+    setShowUpdateToast(false);
+    if (!newRelease) return;
+    try {
+      localStorage.setItem(UPDATE_DISMISSED_KEY, newRelease.tag);
+    } catch { }
+  };
 
   // Subscribe to background import progress so it shows in the footer even
   // after the wizard is closed.
@@ -677,15 +751,88 @@ export default function Home() {
     }
   }, [activeDatabase, fetchTables]);
 
+  const applyGridState = useCallback((state: GridState) => {
+    setPage(state.page);
+    setSortColumn(state.sortColumn);
+    setSortOrder(state.sortOrder);
+    setSearchQuery(state.searchQuery);
+    setFilters(state.filters);
+  }, []);
+
   // Reset pagination, sorting, filters, search, and table error when switching table, database, or connection
   useEffect(() => {
+    const pending = pendingGridStateRef.current;
+    pendingGridStateRef.current = null;
+    setTableError(null);
+    if (pending && pending.table === activeTable) {
+      applyGridState(pending);
+      return;
+    }
+    // Reached some other way than a foreign key, so there is nothing to go back to.
+    setGridBackStack([]);
     setPage(0);
     setSortColumn(null);
     setSortOrder("ASC");
     setSearchQuery("");
     setFilters([]);
-    setTableError(null);
-  }, [activeProfile?.id, activeDatabase, activeTable]);
+  }, [activeProfile?.id, activeDatabase, activeTable, applyGridState]);
+
+  // Foreign keys only add links to the grid, so failing to read them is not an error.
+  useEffect(() => {
+    setForeignKeys([]);
+    if (!activeProfile?.id || !activeDatabase || !activeTable || activeIsView) return;
+    let stale = false;
+    apiClient
+      .getForeignKeys(activeProfile.id, activeDatabase, activeTable)
+      .then((keys) => {
+        if (!stale) setForeignKeys(keys || []);
+      })
+      .catch((err) => console.warn(`Could not read foreign keys of ${activeTable}:`, err));
+    return () => {
+      stale = true;
+    };
+  }, [activeProfile?.id, activeDatabase, activeTable, activeIsView, schemaRevision]);
+
+  // Only keys whose target is a listed table can be followed. Some servers report
+  // the name in another case than the table list does.
+  const followableForeignKeys = useMemo(
+    () =>
+      foreignKeys.flatMap((fk) => {
+        const refTable =
+          tables.find((name) => name === fk.refTable) ??
+          tables.find((name) => name.toLowerCase() === fk.refTable.toLowerCase());
+        return refTable ? [{ ...fk, refTable }] : [];
+      }),
+    [foreignKeys, tables],
+  );
+
+  const openGridState = (state: GridState) => {
+    if (state.table === activeTable) {
+      applyGridState(state);
+      return;
+    }
+    pendingGridStateRef.current = state;
+    fetchSeqRef.current += 1;
+    setRows([]);
+    setColumns([]);
+    setTotalRows(0);
+    setLoadingData(true);
+    setActiveTable(state.table);
+  };
+
+  const handleFollowForeignKey = (table: string, keyFilters: ColumnFilter[]) => {
+    if (!activeTable) return;
+    const current: GridState = { table: activeTable, page, sortColumn, sortOrder, searchQuery, filters };
+    setGridBackStack((stack) => [...stack, current]);
+    openGridState({ table, page: 0, sortColumn: null, sortOrder: "ASC", searchQuery: "", filters: keyFilters });
+  };
+
+  const handleGridBack = () => {
+    const previous = gridBackStack[gridBackStack.length - 1];
+    if (!previous) return;
+    setGridBackStack((stack) => stack.slice(0, -1));
+    openGridState(previous);
+  };
 
   const fetchTableData = useCallback(async (isSilent = false) => {
     if (!activeProfile || !activeDatabase || !activeTable) return;
@@ -1102,6 +1249,35 @@ export default function Home() {
     }
   };
 
+  const handleExplainSql = async (sql: string, analyze: boolean): Promise<ExplainResult> => {
+    if (!activeProfile || !activeDatabase) {
+      throw new Error("Please select an active database connection before running SQL queries.");
+    }
+    const start = performance.now();
+    const log = {
+      profileId: activeProfile.id,
+      profileName: activeProfile.name,
+      dbType: activeProfile.type,
+      database: activeDatabase,
+      actionType: "QUERY",
+      sql: `${analyze ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${sql}`,
+    };
+    try {
+      const plan = await apiClient.explainQuery(activeProfile.id, activeDatabase, sql, analyze);
+      auditLogger.addLog({ ...log, status: "SUCCESS", executionTimeMs: Math.round(performance.now() - start) });
+      return plan;
+    } catch (err: any) {
+      const msg = typeof err === "string" ? err : err?.message || String(err);
+      auditLogger.addLog({
+        ...log,
+        status: "ERROR",
+        executionTimeMs: Math.round(performance.now() - start),
+        errorMessage: msg,
+      });
+      throw new Error(msg);
+    }
+  };
+
   // Handle Commit Changes (Atomic Database Transaction)
   const handleCommitChanges = async (changes: PendingChanges): Promise<CommitResult> => {
     if (!activeProfile || !activeTable) {
@@ -1229,6 +1405,7 @@ export default function Home() {
     if (activeTable === oldName) {
       setActiveTable(newName);
     }
+    setSchemaRevision((n) => n + 1);
     fetchTableData();
     showToast({
       type: "success",
@@ -1465,6 +1642,7 @@ export default function Home() {
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onOpenAbout={() => setIsAboutModalOpen(true)}
           onOpenSettings={() => setIsSettingsOpen(true)}
+          updateVersion={newRelease?.tag}
           onViewStructure={(tbl) => setStructureModalTable(tbl)}
           onOpenInSql={(sql) => {
             setSharedSql(sql);
@@ -1598,6 +1776,7 @@ export default function Home() {
                     theme={theme}
                     language={language}
                     onExecuteSql={handleExecuteSql}
+                    onExplainSql={handleExplainSql}
                     onCommitChanges={handleCommitChanges}
                   />
                 </ViewErrorBoundary>
@@ -1659,6 +1838,10 @@ export default function Home() {
                   onCreateTable={() => setIsCreateTableOpen(true)}
                   language={language}
                   readOnly={activeIsView}
+                  foreignKeys={followableForeignKeys}
+                  onFollowForeignKey={handleFollowForeignKey}
+                  backTable={gridBackStack[gridBackStack.length - 1]?.table}
+                  onBack={handleGridBack}
                 />
               ) : activeView === "sql" || activeView === "visual-query" ? null : activeView === "diagram" ? (
                 <SchemaDiagram
@@ -1687,6 +1870,10 @@ export default function Home() {
           // With nothing connected the app has nothing to show, so the dialog
           // stays put until there is a live connection.
           dismissible={!!activeProfile}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          language={language}
+          onChangeLanguage={handleLanguageChange}
           onClose={() => {
             if (activeProfile) setIsConnModalOpen(false);
           }}
@@ -1839,6 +2026,8 @@ export default function Home() {
           onClose={() => setIsAboutModalOpen(false)}
           version={appVersion}
           language={language}
+          updateResult={updateResult}
+          onCheckUpdate={handleCheckUpdate}
         />
 
         <SettingsModal
@@ -1975,6 +2164,47 @@ export default function Home() {
           </div>
         )}
 
+        {/* New release; waits for the toasts above, which share its corner, and for the
+            connection dialog, whose buttons it would cover on a small window */}
+        {showUpdateToast &&
+          newRelease &&
+          !isConnModalOpen &&
+          !importToast &&
+          !appToast &&
+          !(showDumpToast && dumpProgress.status === "completed") && (
+          <div className="global-dump-toast" role="status">
+            <div className="toast-left">
+              <ArrowUpCircle size={16} className="toast-icon update" />
+              <div className="toast-body">
+                <span className="toast-title">{t("updateAvailable", language)}</span>
+                <span className="toast-sub">
+                  {t("updateAvailableDesc", language, { latest: newRelease.tag, current: `v${appVersion}` })}
+                </span>
+              </div>
+            </div>
+            <div className="toast-actions">
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  apiClient.openUrl(newRelease.url);
+                  dismissUpdateToast();
+                }}
+              >
+                <Download size={11} />
+                <span>{t("updateDownload", language)}</span>
+              </button>
+              <button
+                className="toast-dismiss-btn"
+                onClick={dismissUpdateToast}
+                title={t("updateDismiss", language)}
+                aria-label={t("updateDismiss", language)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+
         <footer className="app-footer">
           <div className="footer-left">
             <span className="footer-version">dodb v{appVersion}</span>
@@ -2098,6 +2328,10 @@ export default function Home() {
         }
         .toast-icon.success {
           color: var(--accent-green);
+          flex-shrink: 0;
+        }
+        .toast-icon.update {
+          color: var(--accent-blue);
           flex-shrink: 0;
         }
         .toast-icon.failure {

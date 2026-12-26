@@ -196,6 +196,29 @@ func (h *Handler) buildRoutes() map[string]func(json.RawMessage) (any, error) {
 			}
 			return s.GetTableConstraints(a.ID, a.Database, a.Table)
 		},
+		"get_foreign_keys": func(raw json.RawMessage) (any, error) {
+			a, err := decode[struct {
+				ID       string `json:"id"`
+				Database string `json:"database"`
+				Table    string `json:"table"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.GetForeignKeys(a.ID, a.Database, a.Table)
+		},
+		"explain_query": func(raw json.RawMessage) (any, error) {
+			a, err := decode[struct {
+				ID       string `json:"id"`
+				Database string `json:"database"`
+				SQL      string `json:"sql"`
+				Analyze  bool   `json:"analyze"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.ExplainQuery(a.ID, a.Database, a.SQL, a.Analyze)
+		},
 		"execute_ddl": func(raw json.RawMessage) (any, error) {
 			a, err := decode[struct {
 				ID         string   `json:"id"`
@@ -343,6 +366,19 @@ func (h *Handler) buildRoutes() map[string]func(json.RawMessage) (any, error) {
 
 		"app_version": func(json.RawMessage) (any, error) {
 			return s.AppVersion(), nil
+		},
+		"open_url": func(raw json.RawMessage) (any, error) {
+			a, err := decode[struct {
+				URL string `json:"url"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			handled, err := s.OpenURL(a.URL)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]bool{"handled": handled}, nil
 		},
 		"print_window": func(json.RawMessage) (any, error) {
 			handled, err := s.PrintWindow()

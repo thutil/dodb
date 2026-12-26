@@ -63,6 +63,39 @@ export interface ColumnFilter {
   value: string;
 }
 
+/** One foreign key, columns paired by position with refColumns. */
+export interface ForeignKeyInfo {
+  name: string;
+  columns: string[];
+  refTable: string;
+  refColumns: string[];
+}
+
+export type PlanWarning = "full_scan" | "row_estimate" | "disk_spill" | "costliest";
+
+/** One step of a query plan. Numbers the engine does not report are null. */
+export interface PlanNode {
+  label: string;
+  detail: string[];
+  estRows: number | null;
+  actualRows: number | null;
+  loops: number | null;
+  cost: number | null;
+  selfTimeMs: number | null;
+  /** This step's part of the plan, 0 to 1: of the time if it ran, else of the cost. */
+  share: number | null;
+  warnings: PlanWarning[];
+  children: PlanNode[];
+}
+
+export interface ExplainResult {
+  root: PlanNode;
+  totalCost: number | null;
+  executionMs: number | null;
+  analyzed: boolean;
+  raw: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   timestamp: string;

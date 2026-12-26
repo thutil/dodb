@@ -6,9 +6,10 @@ import {
   Play, Clock, Database, CheckCircle2, AlertCircle, FileCode, Sparkles,
   Layers, Table2, Code2, Copy, Check, Download, WrapText, Globe, MapPin,
   Edit2, Edit3, Trash2, RotateCcw, Eye, Search, X, Plus, Key, Zap,
-  GripHorizontal, ListFilter, History, FileText, Maximize2, Shield, ShieldAlert
+  GripHorizontal, ListFilter, Network, Timer, History, FileText, Maximize2, Shield, ShieldAlert
 } from "lucide-react";
-import { QueryExecutionResult, ColumnInfo, ConnectionProfile, DBType } from "../types";
+import { QueryExecutionResult, ColumnInfo, ConnectionProfile, DBType, ExplainResult } from "../types";
+import { ExplainPlanView } from "./ExplainPlanView";
 import { PendingChanges, CommitResult, isBooleanColumn } from "./DataGrid";
 import {
   isGeometryColumn,
@@ -50,6 +51,7 @@ interface SqlConsoleProps {
   theme?: "dark" | "light";
   language?: Language;
   onExecuteSql: (sql: string) => Promise<QueryExecutionResult>;
+  onExplainSql?: (sql: string, analyze: boolean) => Promise<ExplainResult>;
   onCommitChanges?: (changes: PendingChanges) => Promise<CommitResult>;
 }
 
@@ -61,6 +63,8 @@ export interface StatementResultItem {
   appliedLimit?: number;
   result: QueryExecutionResult;
   executionTimeMs: number;
+  /** Set when the statement was explained rather than run. */
+  plan?: ExplainResult;
 }
 
 export interface SqlHistoryEntry {
@@ -132,6 +136,7 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
   theme = "dark",
   language = "en",
   onExecuteSql,
+  onExplainSql,
   onCommitChanges,
 }) => {
   const sqlPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1214,8 +1219,8 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
     }
   }, []);
 
-  // Primary Execute Handler: Runs highlighted selection if present, else runs statement at cursor (or single query)
-  const handleRunSelectionOrCurrent = useCallback(() => {
+  // The highlighted statements if any, else the one at the cursor (or the only one)
+  const getStatementsAtCursor = useCallback((): string[] => {
     const model = editorRef.current?.getModel();
     const selection = editorRef.current?.getSelection();
     let textToRun = "";
@@ -1229,12 +1234,7 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
     if (textToRun) {
       // Split selected text in case multiple statements were highlighted
       const stmts = splitSqlStatements(textToRun);
-      if (stmts.length > 0) {
-        executeStatements(stmts.map((s) => s.sql));
-      } else {
-        executeStatements([textToRun]);
-      }
-      return;
+      return stmts.length > 0 ? stmts.map((s) => s.sql) : [textToRun];
     }
 
     // No selection: run statement at cursor if multiple exist, else run full editor
@@ -1245,13 +1245,63 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
     if (allStmts.length > 1) {
       const atCursor = getStatementAtLine(allStmts, currentPos.lineNumber);
       if (atCursor) {
-        executeStatements([atCursor.sql]);
-        return;
+        return [atCursor.sql];
       }
     }
 
-    executeStatements(allStmts.length > 0 ? [allStmts[0].sql] : [currentCode]);
-  }, [selectedSql, sql, cursorPos, executeStatements]);
+    return allStmts.length > 0 ? [allStmts[0].sql] : [currentCode];
+  }, [selectedSql, sql, cursorPos]);
+
+  // Primary Execute Handler
+  const handleRunSelectionOrCurrent = useCallback(() => {
+    executeStatements(getStatementsAtCursor());
+  }, [getStatementsAtCursor, executeStatements]);
+
+  // Shows query plans in the result tabs. The auto-limit is left out on purpose:
+  // a LIMIT can change the plan, which would then not be the plan of this query.
+  const handleExplain = async (analyze: boolean) => {
+    if (!onExplainSql) return;
+    const statements = getStatementsAtCursor()
+      .map((s) => stripCommentsAndTrim(s))
+      .filter((s) => s.length > 0);
+    if (statements.length === 0) return;
+
+    setLoading(true);
+    setResult(null);
+    setEditedCells({});
+    setDeletedRowIndices(new Set());
+    setEditingCell(null);
+    setCommitMsg(null);
+
+    const items: StatementResultItem[] = [];
+    for (const statement of statements) {
+      const start = performance.now();
+      let plan: ExplainResult | undefined;
+      let error: string | undefined;
+      try {
+        plan = await onExplainSql(statement, analyze);
+      } catch (err: unknown) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+      const executionTimeMs = Math.round(performance.now() - start);
+      items.push({
+        id: items.length + 1,
+        sql: statement,
+        originalSql: statement,
+        result: { error, executionTimeMs },
+        executionTimeMs,
+        plan,
+      });
+      if (error) break;
+    }
+
+    const shown = items.length - 1;
+    const tab = items[shown].result.error ? shown : 0;
+    setStatementResults(items);
+    setActiveResultTab(tab);
+    setResult(items[tab].result);
+    setLoading(false);
+  };
 
   // Run all statements in the editor sequentially
   const handleRunAll = useCallback(() => {
@@ -2188,6 +2238,29 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
                 <span>Run All ({parsedStatements.length})</span>
               </button>
             )}
+
+            {onExplainSql && activeProfile?.type !== "mssql" && (
+              <button
+                className="btn btn-secondary btn-run-all"
+                onClick={() => handleExplain(false)}
+                disabled={loading}
+                title={t("sqlExplainHint", language)}
+              >
+                <Network size={12} />
+                <span>{t("sqlExplain", language)}</span>
+              </button>
+            )}
+            {onExplainSql && activeProfile?.type === "postgres" && (
+              <button
+                className="btn btn-secondary btn-run-all"
+                onClick={() => handleExplain(true)}
+                disabled={loading}
+                title={t("sqlExplainAnalyzeHint", language)}
+              >
+                <Timer size={12} />
+                <span>{t("sqlExplainAnalyze", language)}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2258,6 +2331,8 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
                     <span className="stmt-tab-badge">
                       {hasErr
                         ? "Error"
+                        : item.plan
+                        ? t("planTab", language)
                         : typeof item.result.affectedRows === "number"
                           ? `${item.result.affectedRows} aff`
                           : `${item.result.rowsReturned ?? item.result.rows?.length ?? 0} rows`}
@@ -2553,6 +2628,10 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
               <span>{copiedError ? "Copied!" : "Copy"}</span>
             </button>
           </div>
+        )}
+
+        {result && statementResults[activeResultTab]?.plan && (
+          <ExplainPlanView plan={statementResults[activeResultTab].plan!} language={language} />
         )}
 
         {result?.rows && (
@@ -3612,13 +3691,17 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
           justify-content: space-between;
           align-items: center;
           flex-shrink: 0;
-          gap: 12px;
+          flex-wrap: wrap;
+          gap: 8px 12px;
         }
 
         .bar-left, .bar-right {
           display: flex;
           align-items: center;
           gap: 10px;
+        }
+        .bar-right {
+          margin-left: auto;
         }
 
         .active-db-tag {
@@ -3690,6 +3773,7 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
           padding: 3px 8px;
           border-radius: 12px;
           border: 1px solid var(--border-light);
+          white-space: nowrap;
         }
         .sparkle-icon { color: #f59e0b; }
 
@@ -5135,12 +5219,16 @@ export const SqlConsole: React.FC<SqlConsoleProps> = ({
           text-decoration: underline;
         }
 
+        /* The hint gives way first: the run and explain buttons need the room */
+        @media (max-width: 1600px) {
+          .hint-pill {
+            display: none;
+          }
+        }
+
         /* Small Screen Responsive Layout */
         @media (max-width: 960px) {
           .template-chips {
-            display: none;
-          }
-          .hint-pill {
             display: none;
           }
           .results-bar {

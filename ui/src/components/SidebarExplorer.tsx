@@ -1410,7 +1410,7 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
           cursor: pointer;
           color: var(--text-sub);
           font-size: 12px;
-          transition: all 0.12s ease;
+          transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
           position: relative;
         }
         .tree-item:hover {
@@ -1421,7 +1421,8 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
           background: rgba(59, 130, 246, 0.18);
           color: var(--text-main);
           font-weight: 500;
-          border: 1px solid rgba(59, 130, 246, 0.35);
+          /* Inset ring, not a border: selecting must not resize the row. */
+          box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35);
         }
         .tree-item.active {
           background: var(--bg-active);

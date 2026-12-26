@@ -39,8 +39,10 @@ import {
   Eye,
   Crosshair,
   Maximize2,
+  ArrowLeft,
+  ArrowUpRight,
 } from "lucide-react";
-import { ColumnInfo, TableRowData, ConnectionProfile, ColumnFilter, FilterOperator, DBType } from "../types";
+import { ColumnInfo, TableRowData, ConnectionProfile, ColumnFilter, FilterOperator, DBType, ForeignKeyInfo } from "../types";
 import { quoteIdent, quoteTableIdent, sqlLiteral } from "../utils/ddlBuilder";
 import {
   isGeometryColumn,
@@ -148,6 +150,41 @@ interface DataGridProps {
   language?: Language;
   /** Views and materialized views: browse and copy only, no row edits. */
   readOnly?: boolean;
+  /** Keys whose target table can be opened; their cells get a link. */
+  foreignKeys?: ForeignKeyInfo[];
+  onFollowForeignKey?: (table: string, filters: ColumnFilter[]) => void;
+  /** Where the back button leads, when a foreign key brought the user here. */
+  backTable?: string;
+  onBack?: () => void;
+}
+
+/**
+ * The row a foreign key cell points at, as filters on the target table. Null when
+ * there is none to open: any NULL in the key means no reference, and binary or
+ * structured values cannot be matched by an equals filter.
+ */
+function foreignKeyTarget(row: TableRowData, colName: string, columns: ColumnInfo[], keys: ForeignKeyInfo[]) {
+  for (const fk of keys) {
+    if (!fk.columns.includes(colName)) continue;
+    const usable = fk.columns.every((name) => {
+      const value = row[name];
+      const type = columns.find((c) => c.name === name)?.type ?? "";
+      return (typeof value === "string" || typeof value === "number") && !/blob|binary|bytea/i.test(type);
+    });
+    if (!usable) continue;
+    return {
+      table: fk.refTable,
+      filters: fk.columns.map(
+        (name, i): ColumnFilter => ({
+          id: `fk-${fk.name}-${i}`,
+          column: fk.refColumns[i],
+          operator: "equals",
+          value: String(row[name]),
+        }),
+      ),
+    };
+  }
+  return null;
 }
 
 export const DataGrid: React.FC<DataGridProps> = ({
@@ -175,6 +212,10 @@ export const DataGrid: React.FC<DataGridProps> = ({
   onCreateTable,
   language = "en",
   readOnly = false,
+  foreignKeys = [],
+  onFollowForeignKey,
+  backTable,
+  onBack,
 }) => {
   const dialect: DBType =
     activeProfile?.type === "mariadb"
@@ -1258,6 +1299,17 @@ export const DataGrid: React.FC<DataGridProps> = ({
     <div className="grid-pane">
       <div className="grid-bar">
         <div className="meta-group">
+          {backTable && onBack && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => guardPendingChanges(onBack, "Going back")}
+              title={t("gridBackTo", language, { table: backTable })}
+              aria-label={t("gridBackTo", language, { table: backTable })}
+            >
+              <ArrowLeft size={12} />
+            </button>
+          )}
           <Table2 size={15} className="table-icon" />
           <h2 className="table-name-text">{tableName}</h2>
           <span className="count-pill">{totalRows.toLocaleString()} rows</span>
@@ -2057,6 +2109,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
                         const cInfo = !isNull ? getContentInfo(val, col.name, col.type) : null;
                         const isGeomCol = isGeometryColumn(col.type, col.name) || (!isNull && isGisData(val));
                         const gisSummary = isGeomCol && !isNull ? formatGisSummary(val) : null;
+                        // The saved value, not a staged edit: that row may not exist yet.
+                        const fkTarget = onFollowForeignKey ? foreignKeyTarget(row, col.name, columns, foreignKeys) : null;
 
                         // Check if this column is part of a coordinate pair
                         const matchingPair = coordinatePairs.find((p) => p.latColumn === col.name || p.lngColumn === col.name);
@@ -2152,6 +2206,26 @@ export const DataGrid: React.FC<DataGridProps> = ({
                                   <Globe size={10} />
                                   <span>{gisSummary.label}</span>
                                 </span>
+                              ) : fkTarget ? (
+                                <div className="coord-cell-content">
+                                  <span>{String(val)}</span>
+                                  <button
+                                    type="button"
+                                    className="coord-pin-btn fk-link-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      guardPendingChanges(
+                                        () => onFollowForeignKey!(fkTarget.table, fkTarget.filters),
+                                        "Opening the referenced row",
+                                      );
+                                    }}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    title={t("gridGoToReference", language, { table: fkTarget.table })}
+                                    aria-label={t("gridGoToReference", language, { table: fkTarget.table })}
+                                  >
+                                    <ArrowUpRight size={11} />
+                                  </button>
+                                </div>
                               ) : pairCoords ? (
                                 <div className="coord-cell-content">
                                   <span>{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
@@ -2872,6 +2946,28 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 <Eye size={13} />
                 <span>{t("gridInspectDetails", language)}</span>
               </button>
+              {(() => {
+                const target =
+                  contextMenu.colName && onFollowForeignKey
+                    ? foreignKeyTarget(contextMenu.row, contextMenu.colName, columns, foreignKeys)
+                    : null;
+                if (!target) return null;
+                return (
+                  <button
+                    className="context-menu-item"
+                    onClick={() => {
+                      setContextMenu(null);
+                      guardPendingChanges(
+                        () => onFollowForeignKey!(target.table, target.filters),
+                        "Opening the referenced row",
+                      );
+                    }}
+                  >
+                    <ArrowUpRight size={13} />
+                    <span>{t("gridGoToReference", language, { table: target.table })}</span>
+                  </button>
+                );
+              })()}
               {!readOnly && (
                 <button
                   className="context-menu-item"

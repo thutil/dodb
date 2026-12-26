@@ -11,6 +11,7 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/mattn/go-sqlite3"
 	_ "github.com/microsoft/go-mssqldb"
@@ -405,6 +406,41 @@ func (p *Pool) Query(ctx context.Context, sql string, hints ColumnHints) ([]*ord
 		return queryMSSQL(p.SQL, sql)
 	default:
 		return querySQLite(p.SQL, sql)
+	}
+}
+
+// QueryReadOnly is Query with writes refused by the server where the engine has
+// a cheap way to do that: a read-only transaction on Postgres, always rolled
+// back, and query_only on SQLite. Other engines get a plain Query.
+//
+// timeout bounds the statement on Postgres.
+func (p *Pool) QueryReadOnly(ctx context.Context, statement string, timeout time.Duration) ([]*orderedjson.Object, error) {
+	switch p.Kind {
+	case model.Postgres:
+		tx, err := p.Postgres.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", timeout.Milliseconds())); err != nil {
+			return nil, err
+		}
+		return queryPostgres(ctx, tx, statement)
+	case model.Sqlite:
+		// query_only belongs to a connection, so set, query and reset must all
+		// use the same one.
+		conn, err := p.SQL.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
+			return nil, err
+		}
+		defer func() { _, _ = conn.ExecContext(ctx, "PRAGMA query_only = 0") }()
+		return querySQLite(conn, statement)
+	default:
+		return p.Query(ctx, statement, nil)
 	}
 }
 

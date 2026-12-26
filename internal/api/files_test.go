@@ -121,3 +121,46 @@ func TestPrintWindowWithoutHost(t *testing.T) {
 		t.Errorf("expected handled=false without a host window")
 	}
 }
+
+type mockURLOpener struct{ opened []string }
+
+func (m *mockURLOpener) OpenURL(url string) error {
+	m.opened = append(m.opened, url)
+	return nil
+}
+
+func TestOpenURL(t *testing.T) {
+	const release = "https://github.com/thutil/dodb/releases/tag/v0.4.11"
+
+	svc := New("test")
+	if handled, err := svc.OpenURL(release); err != nil || handled {
+		t.Errorf("without a host: got handled=%v err=%v, want false, nil", handled, err)
+	}
+
+	opener := &mockURLOpener{}
+	svc.SetURLOpener(opener)
+	if handled, err := svc.OpenURL(release); err != nil || !handled {
+		t.Errorf("with a host: got handled=%v err=%v, want true, nil", handled, err)
+	}
+	if len(opener.opened) != 1 || opener.opened[0] != release {
+		t.Errorf("opened %v, want [%s]", opener.opened, release)
+	}
+
+	for _, bad := range []string{
+		"",
+		"file:///etc/passwd",
+		"http://github.com/thutil/dodb/releases",
+		"https://github.com.evil.test/thutil/dodb/releases",
+		"https://user@github.com/thutil/dodb/releases",
+		"https://github.com/someone/else",
+		"https://github.com/thutil/dodb/../../someone/else",
+		"https://github.com/thutil/dodb/%2e%2e/%2e%2e/someone/else",
+	} {
+		if handled, err := svc.OpenURL(bad); err == nil || handled {
+			t.Errorf("OpenURL(%q): got handled=%v err=%v, want an error", bad, handled, err)
+		}
+	}
+	if len(opener.opened) != 1 {
+		t.Errorf("a refused URL reached the host: %v", opener.opened)
+	}
+}

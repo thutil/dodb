@@ -1,4 +1,4 @@
-import { ConnectionProfile } from "../types";
+import { ConnectionProfile, ExplainResult, ForeignKeyInfo } from "../types";
 import type {
   ImportFileInfo,
   ImportPreview,
@@ -158,6 +158,12 @@ export const apiClient = {
   getTableConstraints: async (id: string, database: string, table: string) => {
     return await invoke("get_table_constraints", { id, database, table });
   },
+  getForeignKeys: async (id: string, database: string, table: string): Promise<ForeignKeyInfo[]> => {
+    return await invoke("get_foreign_keys", { id, database, table });
+  },
+  explainQuery: async (id: string, database: string, sql: string, analyze: boolean): Promise<ExplainResult> => {
+    return await invoke("explain_query", { id, database, sql, analyze });
+  },
   executeDdl: async (id: string, database: string, statements: string[]) => {
     return await invoke("execute_ddl", { id, database, statements });
   },
@@ -196,6 +202,19 @@ export const apiClient = {
     } catch {
       return false;
     }
+  },
+  /**
+   * Opens a dodb GitHub page in the default browser. The desktop webview ignores
+   * target="_blank", so the host does it; browser dev mode opens a tab instead.
+   */
+  openUrl: async (url: string): Promise<void> => {
+    try {
+      const res = await invoke<{ handled?: boolean } | null>("open_url", { url });
+      if (res?.handled) return;
+    } catch {
+      // Fall through to the browser's own way of opening a link.
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
   },
   // Data Import
   pickImportFile: async (): Promise<ImportFileInfo | null> => {

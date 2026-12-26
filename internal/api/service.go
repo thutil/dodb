@@ -10,6 +10,9 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/thutil/dodb/internal/dbcore"
 )
@@ -17,6 +20,11 @@ import (
 // WindowHandler provides host window actions.
 type WindowHandler interface {
 	Print() error
+}
+
+// URLOpener opens a link in the user's default browser.
+type URLOpener interface {
+	OpenURL(url string) error
 }
 
 // Service holds the process-wide connection state.
@@ -32,6 +40,9 @@ type Service struct {
 
 	// window is nil until the host installs one; see SetWindow.
 	window WindowHandler
+
+	// urls is nil until the host installs one; see SetURLOpener.
+	urls URLOpener
 
 	// imports guards the single-import-at-a-time slot.
 	imports importState
@@ -53,6 +64,28 @@ func (s *Service) PrintWindow() (bool, error) {
 		return false, nil
 	}
 	if err := s.window.Print(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SetURLOpener installs the host's browser launcher.
+func (s *Service) SetURLOpener(o URLOpener) { s.urls = o }
+
+// OpenURL opens one of the project's own GitHub pages in the default browser.
+// Anything else is refused, so page content cannot use it to launch arbitrary
+// links. Like PrintWindow, false means there is no host to handle the request
+// and the caller should open the link itself.
+func (s *Service) OpenURL(raw string) (bool, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil ||
+		!strings.HasPrefix(u.Path, "/thutil/dodb/") || strings.Contains(u.Path, "..") {
+		return false, fmt.Errorf("refusing to open %q: not a dodb GitHub page", raw)
+	}
+	if s.urls == nil {
+		return false, nil
+	}
+	if err := s.urls.OpenURL(u.String()); err != nil {
 		return false, err
 	}
 	return true, nil

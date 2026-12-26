@@ -1,6 +1,7 @@
 package dbcore
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -37,11 +38,16 @@ func queryMySQL(db *sql.DB, query string, hints ColumnHints) ([]*orderedjson.Obj
 	})
 }
 
+// sqlQuerier is the shared surface of *sql.DB and *sql.Conn.
+type sqlQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // querySQLite decodes a SQLite result to match db_core.rs:627-687.
 //
 // No hints are needed: SQLite reports the DECLARED column type, so a column
 // declared BOOLEAN arrives as BOOLEAN and the rule ports directly.
-func querySQLite(db *sql.DB, query string) ([]*orderedjson.Object, error) {
+func querySQLite(db sqlQuerier, query string) ([]*orderedjson.Object, error) {
 	return querySQLGeneric(db, query, func(dbType, _ string, v any) any {
 		return sqliteValueToJSON(dbType, v)
 	})
@@ -57,11 +63,11 @@ func queryMSSQL(db *sql.DB, query string) ([]*orderedjson.Object, error) {
 // querySQLGeneric walks a database/sql result set, handing each cell to the
 // engine's mapper along with the driver's reported column type.
 func querySQLGeneric(
-	db *sql.DB,
+	db sqlQuerier,
 	query string,
 	mapValue func(dbType, column string, v any) any,
 ) ([]*orderedjson.Object, error) {
-	rows, err := db.Query(query)
+	rows, err := db.QueryContext(context.Background(), query)
 	if err != nil {
 		return nil, err
 	}

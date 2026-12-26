@@ -5,7 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **New Version Notification**:
+  - dodb checks GitHub for a newer release at launch and once a day, and shows a notification with a link to the download page. It appears once per release; a badge next to the logo stays until you update. Nothing is downloaded or installed automatically, and development builds do not check.
+- **Follow Foreign Keys in the Data Grid**:
+  - Foreign key cells have a link that opens the referenced table filtered to that row, also in the cell's right-click menu. Composite keys filter on every column, and a key containing `NULL` has no link.
+  - A back button returns to the previous table with its page, sorting, search and filters restored.
+  - Staged edits trigger the usual confirmation before they are discarded.
+- **Visual Query Plans**:
+  - **Explain** in the SQL console shows the plan as a tree with each step's estimated rows and cost, and marks full table scans and the costliest step. The query is only planned, not run. Available for PostgreSQL, MySQL, MariaDB and SQLite.
+  - **Explain Analyze** (PostgreSQL) runs a `SELECT` in a read-only transaction with a 60-second limit and shows actual rows and the time spent in each step. It also marks wrong row estimates and data spilled to disk.
+
+### Changed
+
+- **Easier Connection Dialog**:
+  - The dialog is available in Thai, with larger text and controls, a show-password button, and one menu per group in place of five small icons.
+  - Pressing Enter in a field connects. A missing host or database file is pointed out instead of the button doing nothing, and results appear next to the buttons.
+  - Switching database engine updates only the default values and keeps what you typed.
+
+### Fixed
+
+- **Connection Dialog**:
+  - The theme and language can be changed from the dialog, which covers the header buttons until a connection is made.
+  - The first connection on a new install is saved and opened in one step instead of failing with "has not been saved yet".
+- **Update Check in About**:
+  - It now compares version numbers with the latest published release. It used to take the first Git tag, so 0.4.11 was told to "update" to the mistyped tag `v4.0.8`.
+  - The release link opens in the default browser from the desktop app.
+
+### Security
+
+- Upgraded transitive `semver` to 6.3.2 and 7.8.6 (GHSA-rfgr-cjwv-66j6).
+
+## [0.4.11] - Unreleased
+
+### Changed
+
+- **Signed and Notarized Builds from a Local Mac**:
+  - `scripts/build-macos.sh` now signs the `.dmg` as well as the `.app` when `APPLE_SIGNING_IDENTITY` is set, so `spctl -t install` accepts it.
+  - Notarization can use a `notarytool` keychain profile (`APPLE_KEYCHAIN_PROFILE`), so no password is in the environment or shell history. `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` still work for CI.
+  - After stapling, the build runs `spctl -a -t install` on the DMG. See `docs/SIGNING.md`.
+
 ## [0.4.9] - 2026-11-11
+
+### Added
+
+- **Schemas and Views in the Sidebar**:
+  - Tables are grouped into collapsible schemas.
+  - Views and materialized views (Postgres), and views on MySQL/MariaDB, SQL Server and SQLite, are listed under each schema in their own collapsible sections. Views never join a multi-selection, so batch truncate/drop cannot reach them.
+  - Views open in a read-only grid. Their menu offers Open Definition in SQL, Drop View / Drop Materialized View, and Refresh / Refresh Concurrently for materialized views.
+  - SQL autocomplete suggests views, tagged `[View]`, with their columns.
+- **Thai Locale** updates.
 
 ### Changed
 
