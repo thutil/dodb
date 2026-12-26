@@ -17,13 +17,16 @@ import {
 } from "lucide-react";
 
 import { Language, t } from "../utils/i18n";
-import { UpdateCheckResult, checkGitTagUpdate } from "../utils/updater";
+import { UpdateCheckResult } from "../utils/updater";
+import { apiClient } from "../utils/apiClient";
 
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
   version?: string;
   language?: Language;
+  updateResult: UpdateCheckResult;
+  onCheckUpdate: () => void;
 }
 
 export const AboutModal: React.FC<AboutModalProps> = ({
@@ -31,31 +34,16 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   onClose,
   version = process.env.NEXT_PUBLIC_APP_VERSION || "0.0.0-dev",
   language = "en",
+  updateResult,
+  onCheckUpdate,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult>({ status: "idle" });
-  const [isChecking, setIsChecking] = useState(false);
 
   const handleCopyInfo = () => {
     const info = `DODB Database Manager\nVersion: v${version}\nPlatform: macOS (Native Desktop)\nEngines: PostgreSQL, MySQL, MariaDB, SQLite, SQL Server (MSSQL)\nStack: Wails v2 + Next.js + Go`;
     navigator.clipboard.writeText(info);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleCheckUpdate = async () => {
-    if (isChecking) return;
-    setIsChecking(true);
-    setUpdateResult({ status: "checking" });
-
-    try {
-      const res = await checkGitTagUpdate(version);
-      setUpdateResult(res);
-    } catch {
-      setUpdateResult({ status: "error" });
-    } finally {
-      setIsChecking(false);
-    }
   };
 
   if (!isOpen) return null;
@@ -88,8 +76,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 <button
                   type="button"
                   className="check-update-btn font-mono"
-                  onClick={handleCheckUpdate}
-                  title="Check git tags on GitHub for newer versions"
+                  onClick={onCheckUpdate}
+                  title="Check GitHub for a newer release"
                 >
                   <RefreshCw size={10} />
                   <span>{t("checkForUpdates", language)}</span>
@@ -115,15 +103,14 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                   <span className="badge-new">NEW</span>
                   <span>{updateResult.latestTag} available</span>
                   {updateResult.releaseUrl && (
-                    <a
-                      href={updateResult.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => apiClient.openUrl(updateResult.releaseUrl!)}
                       className="release-link"
                       title={t("viewReleaseOnGithub", language)}
                     >
                       <ExternalLink size={10} />
-                    </a>
+                    </button>
                   )}
                 </div>
               )}
@@ -132,7 +119,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 <button
                   type="button"
                   className="check-update-btn error font-mono"
-                  onClick={handleCheckUpdate}
+                  onClick={onCheckUpdate}
                 >
                   <span>{t("updateCheckError", language)} - {t("retry", language)}</span>
                 </button>
@@ -441,6 +428,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         }
 
         .release-link {
+          background: none;
+          border: none;
+          padding: 0;
+          cursor: pointer;
           color: var(--accent-blue);
           display: inline-flex;
           align-items: center;

@@ -66,6 +66,7 @@ func main() {
 	})
 
 	svc.SetDialogs(&wailsDialogs{app: app})
+	svc.SetURLOpener(app.Browser)
 	app.OnShutdown(svc.Shutdown)
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{

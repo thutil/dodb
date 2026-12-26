@@ -57,10 +57,11 @@ const SchemaDiagram = dynamic(
 import { VisualQueryBuilder } from "../components/VisualQueryBuilder";
 import { CommandPalette } from "../components/CommandPalette";
 import { ImportModal } from "../components/ImportModal";
+import { UpdateCheckResult, checkForUpdate, isReleaseVersion } from "../utils/updater";
 import { AboutModal } from "../components/AboutModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { Language, t } from "../utils/i18n";
-import { AlertCircle, X, CheckCircle2, Download, Upload, XCircle } from "lucide-react";
+import { AlertCircle, X, CheckCircle2, Download, Upload, XCircle, ArrowUpCircle } from "lucide-react";
 import { ConnectionProfile, ColumnInfo, TableRowData, QueryExecutionResult, ColumnFilter, DBType, ForeignKeyInfo, ExplainResult } from "../types";
 import { DdlResult } from "../components/tableDesign/draft";
 import {
@@ -76,6 +77,8 @@ import { auditLogger } from "../utils/auditLogger";
 import { dumpManager, DumpProgress } from "../utils/dumpManager";
 import { importManager, ImportProgress, ImportReport } from "../utils/importManager";
 
+const UPDATE_DISMISSED_KEY = "dodb_update_dismissed";
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "0.0.0-dev";
 const SESSION_ID_PREFIX = "session-";
 const LAST_PROFILE_KEY = "dodb_last_active_profile";
@@ -165,6 +168,10 @@ export default function Home() {
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult>({ status: "idle" });
+  // Kept apart from updateResult so a later failed check does not hide it.
+  const [newRelease, setNewRelease] = useState<{ tag: string; url: string } | null>(null);
+  const [showUpdateToast, setShowUpdateToast] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [language, setLanguage] = useState<Language>("en");
   const [uiScale, setUiScale] = useState<number>(100);
@@ -294,18 +301,69 @@ export default function Home() {
     } catch (e) { }
   };
 
-  // Ask the backend for its version; falls back to the build-time value.
-  useEffect(() => {
-    const loadVersion = async () => {
-      try {
-        const v = await apiClient.appVersion();
-        if (v) setAppVersion(v);
-      } catch {
-        // Fallback to build-time process.env.NEXT_PUBLIC_APP_VERSION
-      }
-    };
-    loadVersion();
+  const applyUpdateResult = useCallback((res: UpdateCheckResult) => {
+    setUpdateResult(res);
+    if (res.status === "update-available" && res.latestTag && res.releaseUrl) {
+      setNewRelease({ tag: res.latestTag, url: res.releaseUrl });
+    } else if (res.status === "up-to-date") {
+      setNewRelease(null);
+      setShowUpdateToast(false);
+    }
   }, []);
+
+  // Ask the backend for its version (falling back to the build-time value), then
+  // look for a newer release now and once a day: on macOS closing the window
+  // leaves the app running, so a launch-only check could go stale for weeks.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const autoCheck = async (version: string) => {
+      const res = await checkForUpdate(version);
+      // Being offline is not worth reporting for a check nobody asked for.
+      if (cancelled || res.status === "error") return;
+      applyUpdateResult(res);
+      if (res.status !== "update-available") return;
+      let dismissed: string | null = null;
+      try {
+        dismissed = localStorage.getItem(UPDATE_DISMISSED_KEY);
+      } catch { }
+      if (dismissed !== res.latestTag) setShowUpdateToast(true);
+    };
+
+    const start = async () => {
+      let version: string;
+      try {
+        version = await apiClient.appVersion();
+      } catch {
+        return; // Keep the build-time process.env.NEXT_PUBLIC_APP_VERSION
+      }
+      if (cancelled || !version) return;
+      setAppVersion(version);
+      if (!isReleaseVersion(version)) return;
+      autoCheck(version);
+      timer = setInterval(() => autoCheck(version), UPDATE_CHECK_INTERVAL_MS);
+    };
+    start();
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [applyUpdateResult]);
+
+  const handleCheckUpdate = async () => {
+    setUpdateResult({ status: "checking" });
+    applyUpdateResult(await checkForUpdate(appVersion));
+  };
+
+  const dismissUpdateToast = () => {
+    setShowUpdateToast(false);
+    if (!newRelease) return;
+    try {
+      localStorage.setItem(UPDATE_DISMISSED_KEY, newRelease.tag);
+    } catch { }
+  };
 
   // Subscribe to background import progress so it shows in the footer even
   // after the wizard is closed.
@@ -1584,6 +1642,7 @@ export default function Home() {
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onOpenAbout={() => setIsAboutModalOpen(true)}
           onOpenSettings={() => setIsSettingsOpen(true)}
+          updateVersion={newRelease?.tag}
           onViewStructure={(tbl) => setStructureModalTable(tbl)}
           onOpenInSql={(sql) => {
             setSharedSql(sql);
@@ -1963,6 +2022,8 @@ export default function Home() {
           onClose={() => setIsAboutModalOpen(false)}
           version={appVersion}
           language={language}
+          updateResult={updateResult}
+          onCheckUpdate={handleCheckUpdate}
         />
 
         <SettingsModal
@@ -2099,6 +2160,45 @@ export default function Home() {
           </div>
         )}
 
+        {/* New release; waits for the toasts above, which share its corner */}
+        {showUpdateToast &&
+          newRelease &&
+          !importToast &&
+          !appToast &&
+          !(showDumpToast && dumpProgress.status === "completed") && (
+          <div className="global-dump-toast" role="status">
+            <div className="toast-left">
+              <ArrowUpCircle size={16} className="toast-icon update" />
+              <div className="toast-body">
+                <span className="toast-title">{t("updateAvailable", language)}</span>
+                <span className="toast-sub">
+                  {t("updateAvailableDesc", language, { latest: newRelease.tag, current: `v${appVersion}` })}
+                </span>
+              </div>
+            </div>
+            <div className="toast-actions">
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  apiClient.openUrl(newRelease.url);
+                  dismissUpdateToast();
+                }}
+              >
+                <Download size={11} />
+                <span>{t("updateDownload", language)}</span>
+              </button>
+              <button
+                className="toast-dismiss-btn"
+                onClick={dismissUpdateToast}
+                title={t("updateDismiss", language)}
+                aria-label={t("updateDismiss", language)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+
         <footer className="app-footer">
           <div className="footer-left">
             <span className="footer-version">dodb v{appVersion}</span>
@@ -2222,6 +2322,10 @@ export default function Home() {
         }
         .toast-icon.success {
           color: var(--accent-green);
+          flex-shrink: 0;
+        }
+        .toast-icon.update {
+          color: var(--accent-blue);
           flex-shrink: 0;
         }
         .toast-icon.failure {

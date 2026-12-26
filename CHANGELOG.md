@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **New Version Notification**:
+  - dodb checks GitHub for a newer release at launch and once a day, and shows a notification with a link to the download page. It appears once per release; a badge next to the logo stays until you update. Nothing is downloaded or installed automatically, and development builds do not check.
 - **Follow Foreign Keys in the Data Grid**:
   - Foreign key cells have a link that opens the referenced table filtered to that row, also in the cell's right-click menu. Composite keys filter on every column, and a key containing `NULL` has no link.
   - A back button returns to the previous table with its page, sorting, search and filters restored.
@@ -16,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Visual Query Plans**:
   - **Explain** in the SQL console shows the plan as a tree with each step's estimated rows and cost, and marks full table scans and the costliest step. The query is only planned, not run. Available for PostgreSQL, MySQL, MariaDB and SQLite.
   - **Explain Analyze** (PostgreSQL) runs a `SELECT` in a read-only transaction with a 60-second limit and shows actual rows and the time spent in each step. It also marks wrong row estimates and data spilled to disk.
+
+### Fixed
+
+- **Update Check in About**:
+  - It now compares version numbers with the latest published release. It used to take the first Git tag, so 0.4.11 was told to "update" to the mistyped tag `v4.0.8`.
+  - The release link opens in the default browser from the desktop app.
 
 ## [0.4.9] - 2026-11-11
 

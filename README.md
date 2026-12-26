@@ -38,7 +38,7 @@ No bloated Java runtimes, no slow Electron shells, and no hidden cloud proxies. 
 - ⚡ **Monaco SQL Console** — Full-featured code editor with smart autocomplete, highlight-to-run (`Cmd + Enter`), and multi-tab results.
 - 📝 **Virtual DataGrid & Inline Editing** — Instant double-click edits, staged transactional mutation bar, multi-select rows (`Cmd + Click`), and batch actions.
 - 📄 **Smart Content Detection & Monaco Text Editor** — Auto-detects Markdown, HTML, JSON, and Plaintext with live preview, JSON formatting tools, and fullscreen focus mode.
-- 🔒 **Local & Direct Connection** — Direct socket connections with local AES-256-GCM encryption for saved passwords. Zero telemetry.
+- 🔒 **Local & Direct Connection** — Direct socket connections with local AES-256-GCM encryption for saved passwords. Zero telemetry; the app only asks GitHub for the latest release number, at launch and once a day, to tell you about updates.
 
 ---
 

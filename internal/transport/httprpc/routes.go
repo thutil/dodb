@@ -367,6 +367,19 @@ func (h *Handler) buildRoutes() map[string]func(json.RawMessage) (any, error) {
 		"app_version": func(json.RawMessage) (any, error) {
 			return s.AppVersion(), nil
 		},
+		"open_url": func(raw json.RawMessage) (any, error) {
+			a, err := decode[struct {
+				URL string `json:"url"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			handled, err := s.OpenURL(a.URL)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]bool{"handled": handled}, nil
+		},
 		"print_window": func(json.RawMessage) (any, error) {
 			handled, err := s.PrintWindow()
 			if err != nil {

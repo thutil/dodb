@@ -203,6 +203,19 @@ export const apiClient = {
       return false;
     }
   },
+  /**
+   * Opens a dodb GitHub page in the default browser. The desktop webview ignores
+   * target="_blank", so the host does it; browser dev mode opens a tab instead.
+   */
+  openUrl: async (url: string): Promise<void> => {
+    try {
+      const res = await invoke<{ handled?: boolean } | null>("open_url", { url });
+      if (res?.handled) return;
+    } catch {
+      // Fall through to the browser's own way of opening a link.
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
   // Data Import
   pickImportFile: async (): Promise<ImportFileInfo | null> => {
     return await invoke("pick_import_file");
