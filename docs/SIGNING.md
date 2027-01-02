@@ -1,9 +1,9 @@
 # macOS code signing & notarization
 
-The release workflow can sign and notarize the macOS build, but it only does so when the
-signing secrets exist. With no secrets set, `.github/workflows/release.yml` prints a warning
-and releases the same ad-hoc signed build as before — nothing breaks while you are not yet
-enrolled.
+CI builds Windows only. The macOS build is signed and notarized on a Mac: see
+[Signing and notarizing a release on your own Mac](#signing-and-notarizing-a-release-on-your-own-mac).
+The repository secrets described below are for a macOS job in `release.yml`, which no longer
+exists; they have no effect unless that job is restored from git history.
 
 ## Why dodb cares about the signature
 

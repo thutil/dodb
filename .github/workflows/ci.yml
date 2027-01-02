@@ -73,12 +73,12 @@ jobs:
       # GTK4 and WebKitGTK development headers through pkg-config. dodb ships no
       # Linux build, so installing several hundred megabytes of GUI toolkit to
       # type-check a binary nobody runs would be pure waste -- it is vetted and
-      # built on macOS instead. Everything else, including the whole backend and
+      # built on Windows instead. Everything else, including the whole backend and
       # cmd/dodb-devserver, is toolkit-free and compiles here.
       #
       # assets.go embeds ui/out at compile time. ui/out/EMBED_PLACEHOLDER keeps
       # the pattern satisfiable without a frontend build, and assets_test.go
-      # skips itself here; the macOS job below runs it for real.
+      # skips itself here; the Windows job below runs it for real.
       - name: Resolve the toolkit-free packages
         id: pkgs
         run: echo "list=$(go list ./... | grep -v '/cmd/dodb$' | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
@@ -128,11 +128,12 @@ jobs:
       - name: Parity against the recorded Rust output
         run: go test -count=1 -v ./internal/dbcore -run TestParity
 
-  # Proves the desktop app still compiles and bundles. Kept separate from the
-  # tests so a macOS runner is not held up waiting on database containers.
+  # Proves the desktop app still compiles and packages. Windows only: macOS
+  # builds are made, signed and notarized on a Mac (docs/SIGNING.md), so nothing
+  # here waits for a hosted macOS runner.
   build:
-    name: Build macOS app
-    runs-on: macos-latest
+    name: Build Windows app
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -152,52 +153,73 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # Runs tsc and next lint, and produces ui/out, which assets.go embeds.
-      - name: Build frontend (typecheck + lint)
+      # Runs tsc, and produces ui/out, which assets.go embeds.
+      - name: Build frontend (typecheck)
         run: pnpm build:ui
+
+      # CGO is required by the SQLite driver. Same setup as release.yml.
+      - name: Set up MinGW
+        uses: msys2/setup-msys2@v2
+        with:
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
 
       # The one package the Linux job cannot compile.
       - name: Vet the Wails entrypoint
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
         run: go vet ./cmd/dodb
 
-      - name: Build the app bundle
-        run: ./scripts/build-macos.sh 0.0.0-ci
+      - name: Build
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          gcc --version | head -1
+          windres -i build/windows/app.rc -O coff -o cmd/dodb/rsrc_windows_amd64.syso -I build/windows
+          mkdir -p dist
+          go build -trimpath \
+            -tags production \
+            -ldflags "-H windowsgui -X main.version=0.0.0-ci" \
+            -o "dist/dodb.exe" ./cmd/dodb
 
       # Run here rather than in the Go job: this is the only place a real
       # frontend bundle exists, so it is the only place the embed can be checked.
       - name: Verify the embedded frontend
+        shell: bash
         run: go test -count=1 -v ./ -run 'TestFrontend|TestNaiveEmbed'
 
-      - name: Check the bundle is well formed
+      # go:embed silently skips directories starting with "_" unless the pattern
+      # says all:. A binary missing these chunks launches to a blank window, so
+      # the shipped artifact is checked, not just the source tree.
+      - name: Check the binary holds the frontend
+        shell: bash
         run: |
           set -euo pipefail
-          lipo -archs dist/dodb.app/Contents/MacOS/dodb
-          codesign --verify --verbose=1 dist/dodb.app
-          test -f dist/dodb.app/Contents/Info.plist
-          # Generated from assets/icon.png. Without it the app is a generic
-          # Finder document, which looks enough like a failed build that people
-          # report it as one.
-          test -f dist/dodb.app/Contents/Resources/icon.icns
-
-          # assets.go embeds ui/out at compile time, and go:embed silently skips
-          # directories starting with "_" unless the pattern says all:. A binary
-          # missing these chunks launches to a blank window, so the shipped
-          # artifact is checked, not just the source tree.
-          #
-          # grep -c rather than -q: -q exits at the first match and closes the
-          # pipe, `strings` then dies of EPIPE, and under `pipefail` that becomes
-          # the pipeline's status -- which reported "not embedded" for a binary
-          # that contained the chunk four times.
           chunk=$(basename "$(ls ui/out/_next/static/chunks/*.js | head -1)")
-          found=$(strings dist/dodb.app/Contents/MacOS/dodb | grep -c "$chunk" || true)
-          if [ "$found" -eq 0 ]; then
+          if ! grep -qaF -- "$chunk" dist/dodb.exe; then
             echo "::error::the frontend is not embedded in the binary (check the all: prefix in assets.go)"
             exit 1
           fi
-          echo "bundle OK ($chunk appears $found times)"
+          echo "binary OK (contains $chunk)"
+
+      - name: Package installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          }
+          & iscc.exe "/DMyAppVersion=0.0.0-ci" build\windows\installer.iss
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dodb-macos-ci
-          path: dist/dodb_0.0.0-ci_universal.dmg
+          name: dodb-windows-ci
+          path: |
+            dist/dodb.exe
+            dist/dodb_0.0.0-ci_windows_x64_setup.exe
+          if-no-files-found: error
           retention-days: 7

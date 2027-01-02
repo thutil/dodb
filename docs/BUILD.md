@@ -172,9 +172,8 @@ make clean    # remove dist/, ui/out, ui/.next
 
 ### Windows
 
-CI builds it (`.github/workflows/release.yml`), producing a **zip**, not an
-installer: the Tauri build made `.msi`/`.exe` through WiX and NSIS and neither
-has been ported.
+CI builds it (`.github/workflows/release.yml`), producing a portable **zip** and
+an Inno Setup **installer** (`build/windows/installer.iss`).
 
 You can cross-compile it from macOS, which is how the Windows build was verified
 without a Windows machine:
@@ -282,8 +281,13 @@ git tag v0.3.0
 git push origin main --tags
 ```
 
-The tag triggers `release.yml`, which builds both platforms, publishes the
-release, and regenerates the Homebrew cask from the real artifact's checksum.
+The tag triggers `release.yml`, which builds **Windows only** and publishes the
+release. macOS is done by hand, on a Mac:
+
+1. Build the signed, notarized DMG (see [`SIGNING.md`](SIGNING.md)), then upload it:
+   `gh release upload v0.3.0 dist/dodb_0.3.0_universal.dmg`
+2. Put the DMG's `shasum -a 256` in `Casks/dodb.rb` and copy that file to the
+   Homebrew tap. Until then `brew upgrade` stays on the previous version.
 
 The Go binary takes its version from an `-ldflags` stamp at build time, so there
 is nothing version-shaped to sync on that side.
